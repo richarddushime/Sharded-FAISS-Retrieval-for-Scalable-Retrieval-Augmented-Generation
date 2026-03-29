@@ -1,0 +1,339 @@
+\documentclass[twocolumn]{article}
+
+\usepackage[english]{babel}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{times}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage[a4paper,margin=1.9cm,top=1.6cm,bottom=2cm]{geometry}
+\usepackage{microtype}
+\usepackage{titling}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\title{Sharded FAISS Retrieval for Scalable Retrieval-Augmented Generation}
+\author{%
+\begin{minipage}[t]{0.47\textwidth}
+\centering
+\textbf{Dushime Mudahera Richard}\\
+ID: 574241
+\end{minipage}\hfill
+\begin{minipage}[t]{0.47\textwidth}
+\centering
+\textbf{Università degli Studi di Messina}\\
+Department of Mathematics and Computer Sciences
+\end{minipage}\\[0.35em]
+\small\textit{Supervisor: Prof. Salvatore Distefano \quad|\quad Course: High Performance Computing}%
+}
+\date{March 2026}
+
+\setlength{\droptitle}{-1.8cm}
+\pretitle{\begin{center}\LARGE\bfseries}
+\posttitle{\par\end{center}\vspace{-0.8em}}
+\preauthor{\begin{center}\normalsize}
+\postauthor{\par\end{center}\vspace{-0.8em}}
+\predate{\begin{center}\small}
+\postdate{\par\end{center}\vspace{-1.0em}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This proposal presents a plan to design, implement, and evaluate a horizontally sharded vector retrieval layer built on FAISS [Facebook AI Similarity Search] and modern sentence embedding models. The design explicitly combines \emph{data parallelism} (the same ANN search routine over disjoint corpus partitions on multiple MPI ranks) with \emph{task parallelism} (concurrent execution of algorithmically distinct stages---query encoding, shard-local search, optional secondary reranking, and global top-$k$ merge, rather than merely replicating the same training or search operator on different hyperparameters or minibatches). Inter-node coordination will use MPI (or MPI4Py) for fan-out and aggregation; intra-node acceleration will use OpenMP inside FAISS and embedding backends, with an optional OpenCL path for GPU-resident distance computation where available. The study will evaluate index types, partitioning strategies, and network conditions to derive empirical scaling laws for latency, recall, throughput, and cost.
+\end{abstract}
+
+\section{Introduction and Motivation}
+
+RAG [Retrieval-Augmented Generation] combines parametric generation with external retrieval and has become a standard method for knowledge-intensive language tasks~\cite{lewis2020rag,karpukhin2020dpr}. The central idea of this proposal is to shard the vector corpus horizontally across nodes (each hosting a local FAISS index)~\cite{johnson2019billion,douze2024faiss}, issue parallel ANN [Approximate Nearest Neighbor] queries using index families such as IVF [Inverted File] and HNSW [Hierarchical Navigable Small World]~\cite{malkov2018hnsw}, and merge local top-$M$ candidates into a global top-$k$ ranking.
+
+The proposal addresses bottlenecks highlighted in FAISS documentation: vector retrieval quality is governed by explicit trade-offs among search time, search quality, and memory per vector~\cite{faisswiki2024,douze2024faiss}. While sharding can improve throughput, it can also reduce recall (if local top-$M$ sets omit true global neighbors) and increase merge/network overhead under wide area network (WAN) round-trip time (RTT) constraints.
+
+Following the HPC course project guidelines, the implementation target is a \emph{joint} use of data and task parallelism, and of inter-node (MPI-like) and intra-node (OpenMP or OpenCL) parallelism, not only one dimension in isolation.
+
+The motivation is threefold:
+\begin{itemize}
+  \item \textbf{Cost and controllability:} Open infrastructure reduces vendor lock-in and enables explicit control over latency/recall/cost trade-offs.
+  \item \textbf{Accessibility:} Enable small and medium-sized enterprises (SMEs) and edge deployments to run RAG on commodity central processing unit (CPU) and graphics processing unit (GPU) clusters.
+  \item \textbf{Research gap:} Derive empirical laws such as
+  \[
+    \text{QPS} \approx \frac{S}{\alpha\log S + \beta \cdot \text{RTT}},
+  \]
+  where $S$ is shard count and $\alpha,\beta$ are fitted from measurements.
+\end{itemize}
+
+Table~\ref{tab:motiv} summarizes target operating regions in a local area network (LAN) [Local Area Network] deployment.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+Setup & Recall@10 & p99 Lat (ms) & QPS (16n) & Cost/Query \\
+\midrule
+Single-node FAISS baseline & 0.90--0.98 & 20--120 & 100--2k & measured \\
+Managed distributed baseline & 0.88--0.97 & 15--100 & 1k--20k & measured \\
+\textbf{Proposed sharded FAISS (target)} & \textbf{$\ge$0.92} & \textbf{$\le$50} & \textbf{$\ge$5k} & \textbf{measured} \\
+\bottomrule
+\end{tabular}
+}
+\caption{Evaluation targets and baseline ranges (LAN). Final values are to be measured experimentally.}
+\label{tab:motiv}
+\end{table}
+
+
+\section{State of the Art and Related Work}
+
+Core ANN and indexing foundations include Product Quantization (PQ)~\cite{jegou2011pq}, HNSW~\cite{malkov2018hnsw}, and FAISS system design for billion-scale search~\cite{johnson2019billion,douze2024faiss}. FAISS guidance documents practical selection criteria for exact vs. approximate indexes and memory-sensitive configurations~\cite{faisswiki2024}.
+
+For retrieval quality evaluation, modern benchmarks such as BEIR [Benchmarking-IR]~\cite{thakur2021beir} and MTEB [Massive Text Embedding Benchmark]~\cite{muennighoff2022mteb} show that robust retrieval quality depends heavily on domain diversity and embedding model choice. This is directly relevant to RAG system reliability.
+
+RAG itself is now a standard approach for grounding generation with external knowledge~\cite{lewis2020rag}. Dense Passage Retrieval (DPR) remains a key retrieval baseline in open-domain settings~\cite{karpukhin2020dpr}.
+
+Beyond peer-reviewed papers, practical system knowledge is available in technical tutorials and platform documentation (for example, FAISS index selection guidance and vector database documentation), as well as engineering blogs and release channels that report operational changes and performance considerations in production environments~\cite{faisswiki2024,milvusdocs2026,pineconedocs2026,weaviatedocs2026,faisschangelog2026}. These non-archival sources will be used as supplementary evidence, while core claims will remain anchored in archival literature and reproducible experiments.
+
+Overall, there is still limited open, FAISS-native work that jointly evaluates shard-level ANN behavior, merge strategies, and WAN effects using reproducible protocols. This project targets that gap with a fully reproducible benchmark harness.
+
+\subsection{Reference Map}
+
+To make the evidence base explicit, references used in this proposal are grouped as follows:
+\begin{itemize}
+  \item \textbf{Foundational ANN and indexing papers:} Product Quantization and graph-based ANN search~\cite{jegou2011pq,malkov2018hnsw}, and FAISS system-level design for billion-scale search~\cite{johnson2019billion,douze2024faiss}.
+  \item \textbf{RAG and dense retrieval papers:} RAG formulation and dense passage retrieval baselines~\cite{lewis2020rag,karpukhin2020dpr}.
+  \item \textbf{Evaluation benchmarks:} Heterogeneous retrieval and embedding benchmarks used to guide protocol design~\cite{thakur2021beir,muennighoff2022mteb}.
+  \item \textbf{Tutorials, documentation, and release/news channels:} FAISS wiki guidance, vector database documentation, and FAISS changelog updates~\cite{faisswiki2024,milvusdocs2026,pineconedocs2026,weaviatedocs2026,faisschangelog2026}.
+\end{itemize}
+
+\section{Background and Enabling Technologies}
+
+The proposed work will rely on the following enabling technologies:
+\begin{itemize}
+  \item \textbf{Languages and frameworks:} Python 3.12 and C++ (for FAISS integration). \textbf{Inter-node:} Message Passing Interface (MPI) with MPI4Py for rank-based shard ownership, query broadcast or point-to-point fan-out, and reduction-style collection of local top-$M$ lists (Ray/gRPC remain optional for prototyping, but the assessed design will be MPI-centric to match the course requirement). \textbf{Intra-node:} OpenMP for FAISS's internal threaded regions and for host-side merge or reranking loops; optional OpenCL for OpenCL-capable FAISS builds or custom distance kernels on accelerator devices, combined with MPI across nodes (MPI\,+\,OpenMP and, where validated, MPI\,+\,OpenCL).
+  \item \textbf{Vector core:} FAISS with IVF/HNSW/PQ family indexes; optional GPU acceleration via CUDA [Compute Unified Device Architecture] or OpenCL where the stack supports it.
+  \item \textbf{Embeddings:} Hugging Face Transformers and sentence-transformers; model selection validated on BEIR/MTEB-style tasks.
+  \item \textbf{Infrastructure:} Docker and Kubernetes for deploying shards; cloud virtual machines; traffic control (tc/netem) [traffic control/network emulator] for WAN emulation.
+  \item \textbf{Evaluation and monitoring:} recall@\{10,100\}, p99 [99th percentile] latency, queries per second (QPS), memory footprint, and cost/query.
+  \item \textbf{Datasets:} public ANN and IR [Information Retrieval] benchmarks with reproducible preprocessing pipelines.
+\end{itemize}
+
+The proposed pipeline will consist of four stages: corpus ingestion and embedding, shard allocation, per-shard FAISS retrieval, and global top-$k$ result merging for downstream RAG.
+
+\begin{figure*}[t]
+\centering
+\footnotesize
+\begin{tikzpicture}[
+  >={Latex[length=2.2mm,width=1.6mm]},
+  node distance=0.5cm and 0.55cm,
+  arr/.style={->, line width=0.75pt, draw=black!65},
+  arrb/.style={->, line width=0.9pt, draw=black!55},
+  ctl/.style={->, dashed, line width=0.65pt, draw=orange!75!black},
+  lbl/.style={font=\scriptsize\bfseries, inner sep=1pt},
+  off/.style={
+    draw=blue!45!black, rounded corners=2.5pt, align=center,
+    minimum height=1.05cm, minimum width=2.35cm, fill=blue!6, text width=2.35cm},
+  shard/.style={
+    draw=teal!50!black, rounded corners=2.5pt, align=center,
+    minimum height=1.1cm, minimum width=1.95cm, fill=teal!7, text width=1.9cm},
+  onl/.style={
+    draw=violet!45!black, rounded corners=2.5pt, align=center,
+    minimum height=1.05cm, minimum width=2.05cm, fill=violet!6, text width=2.0cm},
+  aux/.style={
+    draw=orange!65!black, dashed, rounded corners=2.5pt, align=center,
+    minimum height=0.92cm, minimum width=2.85cm, fill=orange!4, text width=2.8cm},
+  pool/.style={circle, draw=gray!45, fill=white, minimum size=0.2cm, inner sep=0pt}
+]
+
+  % --- Offline index build (top row) ---
+  \node[off] (corpus) {\textbf{Corpus}\\[1pt]\scriptsize chunked passages};
+  \node[off, right=of corpus] (embed) {\textbf{Embed}\\[1pt]\scriptsize sentence-transformers};
+  \node[off, right=of embed] (alloc) {\textbf{Shard allocator}\\[1pt]\scriptsize hash / $k$-means};
+
+  % --- Shard row (data plane): explicit MPI + OpenMP label in swimlane ---
+  \node[shard, below=1.05cm of embed, xshift=-2.45cm] (s1)
+    {\textbf{Shard 1}\\[1pt]\scriptsize FAISS ANN\\[1pt]\scriptsize OpenMP};
+  \node[shard, right=0.42cm of s1] (s2)
+    {\textbf{Shard 2}\\[1pt]\scriptsize FAISS ANN\\[1pt]\scriptsize OpenMP};
+  \node[shard, right=0.42cm of s2, minimum width=1.0cm, text width=1cm] (sd) {\Large$\cdots$};
+  \node[shard, right=0.42cm of sd] (sn)
+    {\textbf{Shard $S$}\\[1pt]\scriptsize FAISS ANN\\[1pt]\scriptsize OpenMP};
+
+  % --- Online query path (bottom row): task-parallel stages ---
+  \coordinate (onlineAnchor) at ($(s1.south west)+(0,-1.2)$);
+  \node[onl, anchor=north west] (query) at (onlineAnchor)
+    {\textbf{Query encoder}\\[1pt]\scriptsize same embedding space};
+  \node[onl, right=of query] (router)
+    {\textbf{MPI fan-out}\\[1pt]\scriptsize broadcast $q$ / gather lists};
+  \node[onl, right=of router] (merge)
+    {\textbf{Global top-$k$}\\[1pt]\scriptsize merge local top-$M$};
+  \node[onl, right=of merge] (rerank)
+    {\textbf{Rerank (opt.)}\\[1pt]\scriptsize cross-encoder / fusion};
+  \node[onl, right=of rerank] (rag)
+    {\textbf{RAG context}\\[1pt]\scriptsize LLM prompt};
+
+  % --- Control & observability ---
+  \node[aux, below=0.85cm of merge] (control)
+    {\textbf{Control plane}\\[1pt]\scriptsize $nprobe$, top-$M$, probe set, timeouts};
+  \node[aux, left=0.55cm of control] (obs)
+    {\textbf{Observability}\\[1pt]\scriptsize recall@$k$, p99, QPS, cost};
+
+  % --- Swimlanes (background) ---
+  \begin{scope}[on background layer]
+    \node[fit=(corpus)(alloc), inner xsep=10pt, inner ysep=11pt,
+      fill=blue!4, draw=blue!22, rounded corners=5pt,
+      label={[lbl, text=blue!55!black]above left:\strut Offline — index build}] (laneOff) {};
+    \node[fit=(s1)(sn), inner xsep=10pt, inner ysep=11pt,
+      fill=teal!5, draw=teal!28, rounded corners=5pt,
+      label={[lbl, text=teal!55!black]above:\strut Data plane — MPI ranks (inter-node) + OpenMP (intra-node)}] (laneShard) {};
+    \node[fit=(query)(rag), inner xsep=10pt, inner ysep=9pt,
+      fill=violet!4, draw=violet!22, rounded corners=5pt,
+      label={[lbl, text=violet!55!black]below right:\strut Online — task-parallel query pipeline}] (laneOn) {};
+  \end{scope}
+
+  % --- Offline data flow ---
+  \draw[arrb] (corpus) -- (embed);
+  \draw[arrb] (embed) -- (alloc);
+  \coordinate (splitIdx) at ($(alloc.south)+(0,-0.32)$);
+  \draw[arrb] (alloc.south) -- (splitIdx);
+  \foreach \S in {s1,s2,sd,sn} \draw[arrb] (splitIdx) -| (\S.north);
+
+  % --- Online horizontal pipeline ---
+  \draw[arrb] (query) -- (router);
+  \draw[arrb] (router) -- (merge);
+  \draw[arrb] (merge) -- (rerank);
+  \draw[arrb] (rerank) -- (rag);
+
+  % --- Fan-out: router -> shards (junction between online row and shard row) ---
+  \coordinate (fanout) at ($(router.north)!0.52!(s2.south)$);
+  \node[pool] at (fanout) {};
+  \draw[arrb] (router.north) -- (fanout);
+  \foreach \S in {s1,s2,sd,sn} \draw[arrb] (fanout) -| (\S.south);
+
+  % --- Fan-in: shards -> merge (orthogonal drops, same semantics as a gather) ---
+  \foreach \S in {s1,s2,sd,sn} {
+    \draw[arr] (\S.south) -- +(0,-0.42) -| (merge.north);
+  }
+
+  % --- Control loop (dashed) ---
+  \draw[ctl, rounded corners=2pt] (control.north) -- ++(0,0.35) -| (router.south);
+  \draw[ctl, rounded corners=2pt] (control.north east) -- ++(0.15,0.35) -| (merge.south);
+  \draw[ctl] (obs) -- (control);
+  \draw[ctl, rounded corners=2pt] (merge.south) -- ++(0,-0.28) -| (obs.north);
+  \draw[ctl, rounded corners=2pt] (rag.south) -- ++(0,-0.2) -| (obs.north east);
+
+  % --- Legend ---
+  \node[anchor=north west, font=\scriptsize, text=black!58, align=left] at ($(obs.south west)+(0,-0.14)$)
+    {\textbf{Legend:} solid arrows = data path;\ \ dashed = control \& telemetry.};
+
+\end{tikzpicture}
+\caption{Proposed architecture for sharded FAISS retrieval in RAG. Three swimlanes separate offline indexing, the distributed data plane (data parallelism over shards; OpenMP inside each rank), and the online pipeline (task-parallel stages: encode, MPI fan-out/gather, merge, optional rerank, context build). Solid arrows carry data; dashed arrows show control and telemetry. Optional OpenCL may accelerate distance work on some ranks alongside OpenMP/MPI.}
+\label{fig:architecture}
+\end{figure*}
+
+Figure~\ref{fig:architecture} maps the proposal into an offline indexing path and an online serving path, with a feedback control loop driven by recall, p99 latency, QPS, and cost/query.
+
+\subsection{System Model}
+
+Let $S$ be the number of shards, $k$ the final number of results returned to the RAG layer, and $M$ the local candidate count returned by each queried shard (with $M \ge k$). For a query embedding $q$, shard $i$ returns a ranked set
+\[
+  \mathcal{C}_i(q)=\{(d_{i1}, s_{i1}),\ldots,(d_{iM}, s_{iM})\}, \quad i \in \{1,\ldots,S\},
+\]
+where $d_{ij}$ is a document identifier and $s_{ij}$ is its similarity score. The global merger computes
+\[
+  \mathcal{G}_k(q)=\operatorname{TopK}\!\left(\bigcup_{i=1}^{S} \mathcal{C}_i(q),\, k\right).
+\]
+
+The end-to-end latency can be decomposed as
+\[
+  T_{\text{e2e}} \approx T_{\text{enc}} + T_{\text{fanout}} + \max_{i \in \mathcal{P}} T_i + T_{\text{merge}},
+\]
+where $\mathcal{P} \subseteq \{1,\ldots,S\}$ is the probed-shard set and $T_i$ includes network RTT and local ANN search time at shard $i$. Throughput is measured as
+\[
+  \text{QPS}=\frac{N_q}{\Delta t},
+\]
+with $N_q$ completed queries in window $\Delta t$. The control plane tunes $(M, nprobe, \mathcal{P})$ to satisfy latency constraints (especially p99) while maintaining target recall@$k$.
+
+\subsection{Parallelism taxonomy}
+
+ The proposal adopts task parallelism in the following concrete sense (not reducible to ``same search, different shard''):
+\begin{itemize}
+  \item \textbf{Encoder vs.\ index search:} Query embedding (neural forward pass or matrix operations in sentence-transformers) is a different numerical kernel from IVF/HNSW/PQ traversal and distance accumulation in FAISS. The design pipelines or overlaps these stages (e.g., double-buffered batches where one thread team encodes the next query while another completes ANN search on the current query), which is task parallelism at the step level.
+  \item \textbf{ANN retrieval vs.\ secondary reranking:} A lightweight second-stage scorer (e.g., cross-encoder reranking or lexical overlap on fetched text) is algorithmically distinct from the initial ANN retrieval. Workers may run ANN on the full candidate pool in parallel with reranking of a \emph{previous} query's shortlist, or combine pipeline parallelism across queries---again distinct tasks, not merely partitioned identical loops.
+  \item \textbf{Search vs.\ global merge:} Merging partial top-$M$ lists into global top-$k$ (heap operations, score-key comparisons) is not the same routine as shard-local graph or quantization search; MPI ranks assigned to merge or I/O roles run different code paths than pure shard search ranks (functional decomposition), which constitutes task parallelism across ranks together with data parallelism on the search ranks.
+\end{itemize}
+
+\textbf{Inter-node (MPI-like) parallelism:} Shard ranks communicate query vectors and return local candidate lists; non-search ranks (or designated threads of control) handle encoding orchestration, merge, and control-plane decisions. For the final report: \emph{decomposition/partitioning} is corpus sharding plus separation of encode, search, rerank, and merge tasks; \emph{communication} is MPI messages for query broadcast or gather of local top-$M$ lists and control metadata; \emph{aggregation} is the global top-$k$ merge and optional score fusion; \emph{mapping} assigns shards to ranks, encoders/mergers to cores or dedicated ranks, and OpenMP threads to parallel regions inside each rank.
+
+\textbf{Intra-node (OpenMP / OpenCL):} Each rank enables FAISS's OpenMP parallel regions for coarse quantization, distance computation, and multi-query batches where applicable. Separately, OpenMP parallel for loops implement merge, reranking, or batch encoding on the host. Where OpenCL is available, accelerator kernels for distance or quantization stages run concurrently with host-side OpenMP work, realizing MPI\,+\,OpenMP and optionally MPI\,+\,OpenCL as recommended on the course slide deck.
+
+\section{Feasibility and Evaluation}
+
+The proposal is \textbf{feasible} as a research and engineering study, with moderate implementation risk and high experimental complexity.
+
+\textbf{Strengths:}
+\begin{itemize}
+  \item The architecture is based on mature components (FAISS, distributed remote procedure call (RPC) mechanisms, and container orchestration).
+  \item Core ANN algorithms and tuning guidance are well documented in the literature~\cite{jegou2011pq,malkov2018hnsw,johnson2019billion,douze2024faiss,faisswiki2024}.
+  \item Evaluation protocols can be grounded in established retrieval benchmarks~\cite{thakur2021beir,muennighoff2022mteb}.
+\end{itemize}
+
+\textbf{Primary risks and mitigations:}
+\begin{itemize}
+  \item \textbf{Recall degradation under sharding:} This risk will be mitigated through adaptive top-$M$ and selective shard probing policies.
+  \item \textbf{Network-induced tail latency:} This risk will be mitigated through timeout-aware merging and bounded straggler handling.
+  \item \textbf{Reproducibility at scale:} This risk will be mitigated by publishing fixed seeds, configurations, and scripts for each experiment.
+\end{itemize}
+
+\textbf{Success criteria:}
+\begin{itemize}
+  \item Demonstrate throughput scaling with shard count while maintaining target recall.
+  \item Quantify p99-latency/recall trade-offs under controlled WAN conditions.
+  \item Provide reproducible, open benchmarks and fitted scaling curves with confidence intervals.
+\end{itemize}
+
+\section{Main Functionalities of the Project}
+
+The proposed software artifact will provide the following main functionalities:
+\begin{enumerate}
+  \item \textbf{Ingestion and sharding:} Chunk and embed corpora, then partition with hashing or $k$-means (aiming for balanced shards).
+  \item \textbf{Local indices:} Build per-shard IVF/HNSW/PQ FAISS indexes, tuning parameters such as $nprobe$ and $M$, with OpenMP (and optionally OpenCL/GPU) enabled for intra-rank parallel search.
+  \item \textbf{Distributed queries (data + task parallel):} Use MPI ranks for shard-local ANN search over disjoint partitions (data parallelism). Overlap or pipeline query encoding, shard search, optional reranking, and global merge (task parallelism) so that distinct algorithmic stages are visible in the design and profiling, not only replicated search across shards.
+  \item \textbf{Merge algorithms:} Implement merge-order-selection strategies to compute a global top-$k$ while reducing merge cost and preserving recall; merge is treated as a first-class task distinct from ANN search, with parallel host-side merging where beneficial.
+  \item \textbf{Optional second-stage reranking:} Integrate at least one algorithmically distinct refinement step (e.g., cross-encoder or sparse retrieval on fetched chunks) to demonstrate task parallelism between ANN retrieval and reranking.
+  \item \textbf{Adaptivity:} Learn shard- and network-aware policies to tune $M$, shard participation, and merge order based on historical performance.
+  \item \textbf{Benchmarking:} Provide reproducible scripts (1M--1B scale) and baselines (e.g., Milvus, Pinecone) to fit and visualize scaling laws (QPS vs.\ shards, recall vs.\ bandwidth), including breakdowns that separate communication, search, encode, and merge time.
+\end{enumerate}
+
+\section{Abbreviation Key}
+
+\begin{itemize}
+  \item RAG [Retrieval-Augmented Generation]
+  \item LLM [Large Language Model]
+  \item QA [Question Answering]
+  \item ANN [Approximate Nearest Neighbor]
+  \item FAISS [Facebook AI Similarity Search]
+  \item IVF [Inverted File]
+  \item HNSW [Hierarchical Navigable Small World]
+  \item PQ [Product Quantization]
+  \item OPQ [Optimized Product Quantization]
+  \item MPI [Message Passing Interface]
+  \item gRPC [gRPC Remote Procedure Calls]
+  \item CPU [Central Processing Unit]
+  \item GPU [Graphics Processing Unit]
+  \item WAN [Wide Area Network]
+  \item RTT [Round-Trip Time]
+  \item LAN [Local Area Network]
+  \item IR [Information Retrieval]
+  \item API [Application Programming Interface]
+  \item QPS [Queries Per Second]
+  \item p99 [99th Percentile Latency]
+\end{itemize}
+
+\bibliographystyle{plain}
+\nocite{*}
+\bibliography{references}
+
+\end{document}
