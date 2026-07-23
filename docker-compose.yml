@@ -1,0 +1,50 @@
+# Local simulation: single container, multiple MPI ranks (coordinator + shards).
+# Requires: Docker with Linux containers (or Docker Desktop Linux VM).
+#
+# Build + run MPI benchmark (toy data + indexes created on first run):
+#   docker compose run --rm mpi-sim
+#
+# Override shard count and queries:
+#   docker compose run --rm mpi-sim 8 --queries 50
+#
+# Interactive shell (Open MPI + Python deps available):
+#   docker compose run --rm shell
+
+services:
+  mpi-sim:
+    build: .
+    image: sharded-faiss-retrieval:local
+    working_dir: /app
+    environment:
+      TOKENIZERS_PARALLELISM: "false"
+      OMP_NUM_THREADS: "4"
+      HF_HOME: /app/.cache/huggingface
+      # Hugging Face rate limits: set in your environment if needed
+      # HF_TOKEN: ""
+    volumes:
+      - sharded_data:/app/data
+      - sharded_indexes:/app/indexes
+      - hf_cache:/app/.cache/huggingface
+    entrypoint: ["/app/scripts/docker_mpi_sim.sh"]
+    command: ["4"]
+
+  shell:
+    build: .
+    image: sharded-faiss-retrieval:local
+    working_dir: /app
+    stdin_open: true
+    tty: true
+    environment:
+      TOKENIZERS_PARALLELISM: "false"
+      OMP_NUM_THREADS: "4"
+      HF_HOME: /app/.cache/huggingface
+    volumes:
+      - sharded_data:/app/data
+      - sharded_indexes:/app/indexes
+      - hf_cache:/app/.cache/huggingface
+    command: ["bash", "-l"]
+
+volumes:
+  sharded_data:
+  sharded_indexes:
+  hf_cache:

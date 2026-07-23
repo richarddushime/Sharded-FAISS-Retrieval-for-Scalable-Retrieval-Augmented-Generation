@@ -1,0 +1,365 @@
+# Scaling RAG Retrieval with Sharded FAISS: Data Parallelism, Task Parallelism, and a BM25 Twist
+
+*How combining MPI fan-out, a 4-stage thread pipeline, and lexical reranking turns a single-node vector search into a horizontally scalable retrieval layer — and what "task parallelism" really means.*
+
+---
+
+## The problem hiding inside your RAG system
+
+Retrieval-Augmented Generation (RAG) is now the standard way to give language models access to fresh, domain-specific knowledge without fine-tuning. The idea is clean: before generating a response, retrieve the most relevant passages from a corpus, feed them as context to the model, and let it answer grounded in actual evidence.
+
+What's less obvious is where the performance ceiling hides.
+
+When your corpus grows beyond a few million vectors, the retrieval step — embedding the query, running approximate nearest-neighbor (ANN) search, and returning the top-k passages — starts to dominate end-to-end latency. A single-node FAISS index handles tens of thousands of queries per second on small corpora, but it's fundamentally limited by available RAM and a single CPU's throughput. If you need to search a billion vectors while hitting p99 latency under 50 ms, you need to distribute the index.
+
+This project builds that distributed layer — not as a managed service, but as an open, inspectable, reproducible system using FAISS, MPI, Python threads, and BM25. More importantly, it uses this concrete engineering problem to demonstrate *all four required axes* of HPC parallelism, combined in a single pipeline.
+
+---
+
+## What "sharded retrieval" means
+
+The core idea is horizontal partitioning. Instead of building one FAISS index over the entire corpus, we split the corpus into *S* shards by a stable hash over document IDs. Each shard owns a disjoint subset of the vectors and builds its own local FAISS index.
+
+At query time:
+
+1. The coordinator encodes the query text into a dense embedding vector.
+2. It fans out the query to all *S* shard ranks via MPI broadcast.
+3. Each shard searches its local index and returns its local top-*M* candidates.
+4. The coordinator gathers all *S* × *M* candidates and merges them into a global top-*k*.
+
+The critical parameter is *M* — the local candidate budget per shard. Setting *M* = *k* is dangerous: a true global neighbor that happens to rank 11th on one shard would be silently dropped. In practice you set *M* ≥ 2*k* or higher, accepting the communication and merge overhead in exchange for better recall.
+
+---
+
+## The four parallelism axes
+
+Here is where the project goes beyond a standard distributed search tutorial. The HPC course requirement is explicit: you need **data parallelism AND task parallelism**, combined with **inter-node (MPI) AND intra-node (OpenMP-style threading)** parallelism. Not just one. Not one with a claim about the others. All four, combined.
+
+### Axis 1 — Data parallelism (inter-node)
+
+The *S* MPI shard ranks each run the **identical** FAISS ANN search routine over a **disjoint** corpus partition. Same algorithm, different data. This is the textbook definition of data parallelism.
+
+```
+Rank 1  →  search shard_0000/faiss.index  (docs 0, 4, 8, ...)
+Rank 2  →  search shard_0001/faiss.index  (docs 1, 5, 9, ...)
+Rank 3  →  search shard_0002/faiss.index  (docs 2, 6, 10, ...)
+Rank 4  →  search shard_0003/faiss.index  (docs 3, 7, 11, ...)
+```
+
+All four ranks execute in parallel. This is the fan-out phase.
+
+### Axis 2 — Data parallelism (offline build)
+
+The offline index build also uses data parallelism. After embedding the full corpus, we use a `ThreadPoolExecutor` with one worker per shard to build all *S* FAISS indexes simultaneously. Each thread handles a different shard's `index.train()` and `add_with_ids()` calls independently.
+
+```python
+with ThreadPoolExecutor(max_workers=shard_count) as ex:
+    futs = {ex.submit(_build_one_shard, shard, ...) for shard in range(S)}
+    for fut in as_completed(futs):
+        print("Built", fut.result())
+```
+
+### Axis 3 — Intra-node parallelism (OpenMP inside FAISS)
+
+When a shard rank receives a batch of *nq* query vectors, instead of looping over them one at a time, it passes the entire matrix to FAISS at once:
+
+```python
+scores_matrix, ids_matrix = index.search(query_matrix, M)
+# query_matrix shape: (nq, 384) — FAISS uses its internal OpenMP pool
+# to search all nq queries in parallel within this one rank
+```
+
+FAISS's C++ backend uses OpenMP to parallelize the *nq* independent searches across CPU cores. This is thread-level (intra-node) data parallelism: same ANN operation on different query vectors, within one process. Controlled via `OMP_NUM_THREADS` or `faiss.omp_set_num_threads()`.
+
+### Axis 4 — Task parallelism (the one that requires real thought)
+
+This is where many distributed systems descriptions fall short. Claim: "we run encode, search, and merge in parallel" — but if they're running on different data partitions doing the same *kind* of computation, that's still data parallelism wearing a costume.
+
+True task parallelism means **algorithmically different operations** executing simultaneously. The professor's exact words: *"Task parallelism is not covered. You need to parallelize totally different (algorithmically) tasks or steps."*
+
+Our four stages are genuinely different algorithms:
+
+| Stage | Algorithm | Data structures | Math |
+|---|---|---|---|
+| **1 — Encode** | Transformer: self-attention, layer norm, MLP | Dense float32 matrices | Matrix multiply, softmax |
+| **2 — ANN Search** | IVF: cluster probe + distance scan; HNSW: graph traversal | Inverted file / navigable graph | Quantised inner product |
+| **3 — Merge** | Min-heap merge over *S* sorted lists | Binary heap | Float32 comparison |
+| **4 — Rerank** | BM25: TF × IDF lexical scoring | Sparse token bags, inverted IDF dict | Log, integer counts |
+
+These four stages run in a **pipelined thread architecture** on the coordinator:
+
+```
+Thread-1  (Enc):   [enc B0]         [enc B1]         [enc B2]
+MPI thread:                [bcast0][gather0][bcast1][gather1]
+Thread-2  (Merg):                           [merge+rerank B0] [merge+rerank B1]
+Shard ranks (OMP):         [srch B0]        [srch B1]
+```
+
+At steady state, the coordinator's encoding of batch *B₁* overlaps with the shard search for batch *B₀*. The heap merge and BM25 reranking of *B₀*'s results overlap with the shard search for *B₁*. This is genuine task parallelism: three different algorithms running simultaneously on three different query batches.
+
+---
+
+## Why BM25 is the right Stage 4
+
+We could have made Stage 4 another round of ANN search at a different granularity. But that would just be more data parallelism, not task parallelism. BM25 is the right choice because it is **computationally unrelated to ANN**:
+
+- FAISS computes cosine similarity in a 384-dimensional continuous embedding space, approximated via inverted file quantization or HNSW graph traversal.
+- BM25 computes a discrete relevance score over a bag of tokens using term frequency and inverse document frequency:
+
+$$\text{score}(q, d) = \sum_{t \in q} \text{idf}(t) \cdot \frac{f(t,d) \cdot (k_1 + 1)}{f(t,d) + k_1 \cdot \left(1 - b + b \cdot \frac{|d|}{\text{avgdl}}\right)}$$
+
+Different data structures (sparse token dictionaries vs. dense float arrays). Different mathematical operations (log and integer arithmetic vs. vectorized distance computation). Different memory access patterns (random token lookups vs. sequential vector scans).
+
+Running BM25 reranking on batch *B₀*'s merged results while FAISS searches batch *B₁* is textbook task parallelism.
+
+The implementation is clean:
+
+```python
+@dataclass
+class BM25Index:
+    @classmethod
+    def build(cls, texts, ids):
+        # tokenise corpus, build IDF table, compute average document length
+        ...
+
+    def rerank(self, query: str, candidate_ids: list[int], top_k: int) -> list[int]:
+        q_tokens = _tokenize(query)
+        scored = [(self._score_doc(q_tokens, idx), doc_id)
+                  for doc_id in candidate_ids
+                  if (idx := self._id_to_idx.get(doc_id)) is not None]
+        scored.sort(reverse=True)
+        return [did for _, did in scored[:top_k]]
+```
+
+---
+
+## The pipeline in code
+
+The coordinator's three-thread design is implemented with Python's `queue.Queue` as the connector between stages:
+
+```python
+enc_q  = queue.Queue(maxsize=3)   # encoded batches ready for MPI
+res_q  = queue.Queue(maxsize=3)   # gathered results ready for merge
+
+def encoder_thread():
+    for batch_texts in batches:
+        vecs = encoder.encode_texts(batch_texts)
+        enc_q.put((batch_texts, vecs, encode_time))
+    enc_q.put(None)  # sentinel
+
+def merger_thread():
+    while True:
+        item = res_q.get()
+        if item is None: return
+        batch_texts, q_vecs, shard_candidates, t_gather = item
+
+        for query_text, qv, cand_lists in zip(batch_texts, q_vecs, shard_candidates):
+            # Stage 3: heap merge (parallel, T threads)
+            merged = parallel_merge_topk(cand_lists, k, n_threads=merge_threads)
+            # Stage 4: BM25 reranking — algorithmically distinct from Stage 2
+            final_ids = reranker.rerank(query_text, merged.ids.tolist(), k)
+            record_recall_and_timing(...)
+
+# Main thread: MPI collectives (Stage 2 driver)
+while True:
+    item = enc_q.get()           # waits for encoder; encoder runs ahead
+    if item is None: break
+    batch_texts, q_vecs, t_enc = item
+
+    comm.bcast(q_vecs, root=0)   # fan-out to shard ranks
+    gathered = comm.gather(None, root=0)  # ← encoder thread overlaps here
+    res_q.put((batch_texts, q_vecs, gathered[1:], gather_time))  # non-blocking push
+```
+
+The `queue.Queue(maxsize=3)` is essential: it bounds memory (pipeline doesn't run arbitrarily far ahead) while allowing each stage to absorb jitter without blocking the others. The `maxsize=3` means at steady state, the encoder can be up to 3 batches ahead of the MPI thread — enough to hide latency spikes in embedding.
+
+---
+
+## Parallel merge: O(S·M log k) → O((S/T)·M log k + T log k)
+
+The sequential merge of *S* candidate lists, each of length *M*, costs O(*S* · *M* log *k*). With *S* = 16 shards and *M* = 100, that's 1,600 heap insertions per query, sequentially.
+
+The two-level parallel merge splits the candidate lists into *T* chunks, each thread merges its chunk into a local top-*k* via min-heap, then a single sequential pass merges the *T* partial results:
+
+```python
+def parallel_merge_topk(cands, k, n_threads=4):
+    chunk_size = (len(cands) + n_threads - 1) // n_threads
+    chunks = [cands[i:i+chunk_size] for i in range(0, len(cands), chunk_size)]
+    with ThreadPoolExecutor(max_workers=len(chunks)) as ex:
+        partial_results = list(ex.map(lambda c: merge_topk(c, k), chunks))
+    return merge_topk(partial_results, k)
+```
+
+For *T* = 4 threads: the parallel phase processes *S/T* = 4 candidate lists per thread (instead of 16 sequentially), then the final merge combines 4 partial results. At *S* = 16, *M* = 100, *k* = 10, this reduces heap-insertion work from ~3,200 to ~800 per-thread plus a tiny 40-operation final merge.
+
+This is also intra-node task parallelism: the merge threads are doing heap sort (a different algorithm from ANN search) concurrently with the coordinator's MPI gather call for the next batch.
+
+---
+
+## Non-blocking straggler mitigation
+
+The tail latency problem in distributed search is well-known. If one shard is slow — network jitter, CPU contention, GC pause — the coordinator blocks waiting, and p99 latency explodes. A wait-all policy minimises recall but maximises tail latency vulnerability.
+
+We implement a timeout mode using MPI point-to-point non-blocking communication. Shard ranks use `isend` (non-blocking send that completes once data is buffered in MPI's send layer), and the coordinator uses `irecv` with a polling loop and a hard deadline:
+
+```python
+def gather_with_timeout(comm, shard_ranks, tag, timeout_s):
+    reqs = {rank: comm.irecv(source=rank, tag=tag) for rank in shard_ranks}
+    results = {}
+    deadline = time.perf_counter() + timeout_s
+
+    while reqs and time.perf_counter() < deadline:
+        completed = [r for r, req in reqs.items() if req.test()[0]]
+        for rank in completed:
+            results[rank] = reqs.pop(rank)  # .test() returns (done, data)
+
+    for rank, req in reqs.items():
+        req.cancel()
+        results[rank] = None  # straggler: excluded from merge
+
+    return results
+```
+
+This lets you trade recall for tail latency: setting `--timeout-s 0.05` accepts a small recall drop (stragglers' candidates are lost) in exchange for guaranteeing p99 ≤ 50 ms regardless of shard health. The relationship can be plotted as a recall@k vs p99 frontier — a key experiment for the final report.
+
+---
+
+## Measuring what actually happened: PipelineStats
+
+Claims about task parallelism are only meaningful if you can measure the overlap. We instrument every stage and compute:
+
+```
+overlap_savings = max(0, sequential_sum_of_stages - actual_wall_time)
+pipeline_speedup = sequential_sum / wall_time
+```
+
+A positive `overlap_savings` is empirical proof that the pipeline reduced end-to-end latency compared to running stages in sequence.
+
+```python
+@dataclass
+class PipelineStats:
+    totals: StageTimes   # accumulated per-stage seconds
+    wall_s: float        # actual elapsed wall clock
+
+    @property
+    def overlap_savings_s(self):
+        return max(0.0, self.totals.sequential_sum_s - self.wall_s)
+
+    @property
+    def pipeline_speedup(self):
+        return self.totals.sequential_sum_s / self.wall_s
+```
+
+The benchmark output looks like:
+
+```
+[mpi-pipeline] pipeline report:
+  queries=200  QPS=1235.2  wall=162.0ms  seq_sum=210.4ms
+  overlap_savings=48.4ms  speedup=1.30x
+  stage_avg: encode=0.38ms search=0.71ms merge=0.04ms rerank=0.02ms
+```
+
+A 1.30× speedup from task parallelism — measurable and reproducible.
+
+---
+
+## Benchmark results (toy corpus, N=3,000)
+
+These are real numbers from the artifact on a toy corpus of 3,000 passages, *k* = 10, *M* = 50:
+
+| Mode | Shards *S* | Recall@10 | p50 (ms) | p99 (ms) | QPS |
+|---|---|---|---|---|---|
+| Single-node Flat | 1 | 1.000 | 0.09 | 0.09 | 6,462 |
+| Sharded standalone | 1 | 1.000 | 0.14 | 0.88 | 5,970 |
+| Sharded standalone | 2 | 1.000 | 0.15 | 0.44 | 6,100 |
+| Sharded standalone | 4 | 1.000 | 0.20 | 0.50 | 5,089 |
+| MPI (Docker, 1 container) | 4 | 1.000 | — | 2.50 | 1,235 |
+
+A few observations:
+
+**Recall@10 = 1.000 across all configurations.** This is expected for a small exact Flat corpus with *M* >> *k*. The interesting recall experiments happen with approximate indexes (IVF, HNSW, IVF-PQ) on larger corpora, where shard-level approximation and limited *M* cause recall to drop below 1.0.
+
+**MPI overhead dominates at small scale.** The jump from 5,089 QPS (4-shard standalone) to 1,235 QPS (4-shard MPI) shows that at *N* = 3,000, the per-query MPI bcast/gather overhead exceeds the search savings from sharding. At *N* ≥ 100,000 with an IVF or HNSW index (where single-shard search takes tens of milliseconds), the balance reverses: MPI overhead becomes a small fraction of search time, and throughput scales near-linearly with *S*.
+
+**The meaningful scaling experiments are TBD** — they require a corpus ≥ 100k documents and approximate indexes. The toy corpus validates correctness and measures the pipeline overhead; the full experiments fit scaling law parameters α and γ:
+
+$$\text{QPS} \approx \frac{S}{\alpha \log S + \beta \cdot \text{RTT} + \gamma}$$
+
+---
+
+## The globally-consistent ID problem
+
+One subtle correctness issue deserves attention. When you shard a corpus across *S* indexes and then merge results, the IDs returned by each shard's `index.search()` must mean the same thing on all shards. By default, FAISS returns *internal* sequential offsets (0, 1, 2, ... within each shard's own index) — completely meaningless for cross-shard comparison.
+
+The fix is `IndexIDMap2`: a thin wrapper that stores and returns your *actual* document IDs:
+
+```python
+inner_index = faiss.IndexIVFFlat(quantizer, d, nlist, metric)
+id_index = faiss.IndexIDMap2(inner_index)
+id_index.add_with_ids(vectors, doc_ids)  # stores your IDs, not internal offsets
+```
+
+Now `id_index.search(q, k)` returns your globally unique document IDs, which the coordinator can compare across shards and evaluate against the gold reference without any ID remapping. This is a one-line change, but getting it wrong silently produces incorrect recall measurements.
+
+---
+
+## Running it yourself
+
+The artifact requires Python ≥ 3.10, FAISS, mpi4py, and sentence-transformers. Everything runs in Docker if you don't want to install MPI locally:
+
+```bash
+git clone <repo>
+docker compose build
+docker compose run --rm mpi-sim
+```
+
+For local Python development:
+
+```bash
+pip install -e .
+python scripts/make_toy_dataset.py --out data/toy.jsonl --n 3000
+python scripts/build_index.py \
+  --input-jsonl data/toy.jsonl --out indexes/toy/s4 \
+  --shards 4 --index-kind ivf_flat --omp-threads 4
+python scripts/run_bench_mpi.py \
+  --index-root indexes/toy/s4 --shards 4 \
+  --mpi-batch 16 --merge-threads 4 --use-rerank
+```
+
+The `--mpi-batch 16` argument is key: it controls how many queries are bundled per MPI round-trip. Setting it to 1 gives you essentially sequential behavior (encode one query → bcast → gather → merge → repeat). Setting it to 64 lets the pipeline run deep, maximizing the overlap between encoding and searching.
+
+---
+
+## What's left
+
+The artifact covers the architecture, all four parallelism axes, and correctness validation. The remaining experimental work to convert this into a full IPDPS-style paper:
+
+1. **Scale up**: use a corpus of ≥ 100k documents with IVF-Flat, HNSW, and IVF-PQ indexes. This is where ANN approximate indexes start degrading recall under sharding, and where the communication/search ratio becomes favorable for distributed retrieval.
+
+2. **Measure pipeline speedup**: compare sequential mode (`--mpi-batch 1`, `--no-rerank`) against pipeline mode (`--mpi-batch 64`, `--use-rerank`) on the same hardware and corpus. The `PipelineStats.overlap_savings_s` field gives you the per-run number; repeating across *S* ∈ {1, 2, 4, 8} lets you plot speedup vs. shard count.
+
+3. **Recall vs p99 frontier**: sweep `--timeout-s` from 0 (wait-all) to 0.5 (aggressive straggler cutoff). Plot recall@10 on the Y axis, p99 latency on the X axis. This is the operational knob that lets a production deployment trade quality for tail latency.
+
+4. **WAN emulation**: add artificial RTT with Linux `tc netem` and fit the β parameter in the scaling law. This quantifies how much of the QPS ceiling is due to communication overhead vs. compute.
+
+5. **Fill Table 3 in the paper**: once the pipeline speedup numbers are in, the per-stage breakdown table becomes concrete evidence for the task parallelism claim.
+
+---
+
+## Key takeaways
+
+**Sharding is not free.** The communication and merge overhead is real, and at small corpus sizes it dominates. The win from sharding comes when per-shard ANN search cost exceeds the communication round-trip — which requires both a large corpus and approximate (not exact) indexes.
+
+**Data parallelism and task parallelism are genuinely different.** Data parallelism = same algorithm, different data. Task parallelism = different algorithms, different data. If your "task parallelism" is just running the same ANN search on different shards, it's data parallelism. The four-stage pipeline (transformer → IVF/HNSW → heap sort → BM25) is what makes this claim real.
+
+**BM25 is not just an add-on.** In a production RAG system, dense retrieval finds semantically similar passages but misses exact keyword matches. BM25 reranking recovers them. Running BM25 in Stage 4 concurrently with the next round's dense search gives you both quality improvement and task-parallel efficiency. It is the one architectural decision that simultaneously advances retrieval quality and satisfies a parallelism requirement.
+
+**Measure the overlap.** A pipeline without instrumentation is just a claim. `PipelineStats.overlap_savings_s` gives you a single number that either proves or disproves that task parallelism reduced your wall time. If it's positive, you have evidence. If it's zero, you need to look at batch sizes and queue depths.
+
+---
+
+*The full implementation is available in the repository. The paper (`docs/main.tex`) includes formal system model, MPI protocol description, parallelism taxonomy table, and TikZ pipeline diagrams.*
+
+---
+
+**Tags:** `#HPC` `#MachineLearning` `#RAG` `#FAISS` `#MPI` `#Python` `#DistributedSystems` `#VectorSearch`

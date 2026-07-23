@@ -1,0 +1,13 @@
+input_jsonl: data/toy.jsonl
+model: sentence-transformers/all-MiniLM-L6-v2
+batch_size: 64
+k: 10
+m: 50
+queries: 200
+seed: 123
+index_kind: flat
+dim: 384
+metric: ip
+nlist: 256
+nprobe: 16
+

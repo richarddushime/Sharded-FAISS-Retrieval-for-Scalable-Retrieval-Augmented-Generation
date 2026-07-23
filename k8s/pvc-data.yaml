@@ -1,0 +1,12 @@
+# Optional: persist toy data + built indexes between Job retries.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sharded-faiss-data
+  namespace: sharded-faiss
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi

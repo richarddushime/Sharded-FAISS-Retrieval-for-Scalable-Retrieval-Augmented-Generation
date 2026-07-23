@@ -1,0 +1,85 @@
+# Single-pod Job: builds toy corpus + sharded indexes, then runs mpirun (1 coord + S shards).
+# Prereq: image available to the cluster (push to registry or kind load).
+#
+#   docker build -t sharded-faiss-retrieval:local .
+#   kind load docker-image sharded-faiss-retrieval:local --name kind
+#   kubectl apply -f k8s/namespace.yaml
+#   kubectl apply -f k8s/pvc-data.yaml
+#   kubectl apply -f k8s/job-mpi-sim.yaml
+#   kubectl -n sharded-faiss logs job/sharded-faiss-mpi-sim -f
+#
+# For first-time HF model download, set HF_TOKEN Secret and uncomment envFrom below.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sharded-faiss-mpi-sim
+  namespace: sharded-faiss
+spec:
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: sim
+          image: sharded-faiss-retrieval:local
+          imagePullPolicy: IfNotPresent
+          workingDir: /app
+          env:
+            - name: TOKENIZERS_PARALLELISM
+              value: "false"
+            - name: OMP_NUM_THREADS
+              value: "4"
+            - name: HF_HOME
+              value: /scratch/hf
+            - name: SHARDS
+              value: "4"
+            - name: TOY_N
+              value: "3000"
+          # envFrom:
+          #   - secretRef:
+          #       name: huggingface-token
+          command: ["/bin/bash", "-lc"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p /scratch/hf /data /indexes
+              export DATA_DIR=/data INDEX_ROOT=/indexes/toy/s${SHARDS}
+              if [[ ! -s /data/toy.jsonl ]]; then
+                python scripts/make_toy_dataset.py --out /data/toy.jsonl --n "${TOY_N}"
+              fi
+              if [[ ! -f "${INDEX_ROOT}/shard_0000/faiss.index" ]]; then
+                python scripts/build_index.py \
+                  --input-jsonl /data/toy.jsonl \
+                  --out "${INDEX_ROOT}" \
+                  --shards "${SHARDS}" \
+                  --index-kind flat
+              fi
+              NP=$((SHARDS + 1))
+              exec mpirun --allow-run-as-root --oversubscribe -np "${NP}" \
+                python scripts/run_bench_mpi.py \
+                --index-root "${INDEX_ROOT}" \
+                --shards "${SHARDS}" \
+                --queries 50
+          volumeMounts:
+            - name: scratch
+              mountPath: /scratch
+            - name: data
+              mountPath: /data
+            - name: indexes
+              mountPath: /indexes
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "8"
+              memory: 16Gi
+      volumes:
+        - name: scratch
+          emptyDir: {}
+        - name: data
+          persistentVolumeClaim:
+            claimName: sharded-faiss-data
+        - name: indexes
+          persistentVolumeClaim:
+            claimName: sharded-faiss-data

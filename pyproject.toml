@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sharded-faiss-retrieval"
+version = "0.2.0"
+description = "MPI-sharded FAISS retrieval with 4-stage task-parallel pipeline + BM25 reranking for RAG."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Dushime Mudahera Richard" }]
+dependencies = [
+  "numpy>=1.24",
+  "faiss-cpu>=1.7.4",
+  "mpi4py>=3.1",
+  "sentence-transformers>=2.2",
+  "pyyaml>=6.0",
+  "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+dev = [
+  "ruff>=0.3",
+  "pytest>=8.0",
+]
+
+[project.scripts]
+build-index    = "sharded_faiss.cli:build_index_main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+

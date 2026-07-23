@@ -1,0 +1,315 @@
+# Codebase Overview
+
+This document maps the repository structure, the runtime dataflow, and how all four HPC parallelism axes are realised in the code.
+
+---
+
+## Parallelism taxonomy
+
+| Axis | Algorithm | Where in code |
+|---|---|---|
+| **Data ∥ inter-node** | Same FAISS ANN on disjoint corpus partitions | MPI ranks 1…S (`run_bench_mpi.py`) |
+| **Data ∥ offline** | Same index build on disjoint shard data | `ThreadPoolExecutor` in `build_index.py` |
+| **Task ∥ Stage 1** | Transformer neural-net inference | Thread-1 on coordinator (`Encoder`) |
+| **Task ∥ Stage 2** | IVF/HNSW graph traversal + quantised distance | MPI bcast/gather + shard FAISS calls |
+| **Task ∥ Stage 3** | Heap sort over score-ranked candidate lists | Thread-2 (`parallel_merge_topk`) |
+| **Task ∥ Stage 4** | BM25 TF×IDF lexical scoring | Thread-2 (`BM25Index.rerank`) |
+| **Intra-node (shard)** | FAISS OpenMP batch search | `batch_search_topk` → `index.search(matrix)` |
+| **Intra-node (coord)** | `ThreadPoolExecutor` parallel merge | `parallel_merge_topk` in coordinator |
+
+**Key distinction:**
+- Data parallelism = *same* algorithm, *different* data partition.
+- Task parallelism = *different* algorithms (neural net, graph traversal, heap sort, TF×IDF) running concurrently on *different* query batches via thread queues.
+
+---
+
+## Architecture — end-to-end
+
+```mermaid
+flowchart TD
+  subgraph offline[Offline — Parallel Index Build]
+    corpus[Corpus JSONL] --> embed[Embed Corpus\nsentence-transformers]
+    embed --> partition[Hash Partition\nby doc id]
+    partition --> parallel_build[ThreadPoolExecutor\nS workers in parallel]
+    parallel_build --> s1[Shard 0\nvectors + FAISS index]
+    parallel_build --> s2[Shard 1\nvectors + FAISS index]
+    parallel_build --> sN[Shard S-1\nvectors + FAISS index]
+  end
+
+  subgraph online[Online — 4-Stage Task-Parallel Pipeline]
+    direction LR
+    enc[Stage 1\nEncoder\nThread-1] --> mpi[Stage 2\nMPI bcast/gather\n+ shard FAISS OMP]
+    mpi --> merge[Stage 3\nParallel heap merge\nThread-2]
+    merge --> rerank[Stage 4\nBM25 reranking\nThread-2]
+    rerank --> out[Top-k results]
+  end
+
+  offline --> online
+```
+
+---
+
+## Pipeline timeline (steady state)
+
+```
+Thread-1  (Enc):   [enc B0]         [enc B1]         [enc B2]
+MPI thread:                [bcast0][gather0][bcast1][gather1]
+Thread-2  (Merg):                           [merge+rerank B0] [merge+rerank B1]
+Shard ranks (OMP):         [srch B0]        [srch B1]
+                   |-------|-------|-------|-------|-------|
+                   t0      t1      t2      t3      t4
+
+overlap savings ≈ T_enc + T_merge + T_rerank hidden behind T_search
+```
+
+---
+
+## MPI coordinator / shard topology
+
+```mermaid
+flowchart LR
+  subgraph coord[Rank 0 — Coordinator]
+    encT[Thread-1\nEncoder]
+    mpiT[Main thread\nMPI bcast / gather]
+    mergT[Thread-2\nMerger + BM25 Reranker]
+    encT -- encoded batch --> mpiT
+    mpiT -- gathered candidates --> mergT
+  end
+
+  mpiT -->|bcast q_vecs nq×d| shard1[Rank 1\nShard 0\nFAISS+OMP]
+  mpiT -->|bcast| shard2[Rank 2\nShard 1\nFAISS+OMP]
+  mpiT -->|bcast| shardN[Rank S\nShard S-1\nFAISS+OMP]
+
+  shard1 -->|gather top-M per query| mpiT
+  shard2 -->|gather| mpiT
+  shardN -->|gather| mpiT
+
+  mergT --> results[Final top-k\n+ recall@k\n+ stage timings]
+```
+
+---
+
+## Per-shard disk layout
+
+```mermaid
+flowchart TD
+  shardDir[shard_XXXX/] --> vectors[vectors.npy\nfloat32 N×D]
+  shardDir --> ids[ids.npy\nint64 N]
+  shardDir --> meta[meta.jsonl\noriginal text rows]
+  shardDir --> faissIdx[faiss.index\nFAISS serialised]
+  shardDir --> cfg[index_config.json\nbuild params]
+```
+
+---
+
+## Recall@k and gold reference
+
+The gold reference is an exact Flat FAISS index built over all shard vectors concatenated. Recall@k is the fraction of gold IDs recovered by the sharded+reranked pipeline.
+
+```mermaid
+flowchart TD
+  allVecs[All shard vectors\nconcatenated] --> goldIdx[Gold Index\nFlat exact]
+  query[Query text] --> enc2[Encode] --> goldSearch[Gold search top-k] --> goldIds[Gold doc ids]
+  enc2 --> pipeline[4-stage pipeline] --> gotIds[Pipeline doc ids]
+  goldIds --> intersect[Set intersection]
+  gotIds --> intersect
+  intersect --> recallK[recall@k = hits / k]
+```
+
+Doc IDs are globally stable because shard indexes use `IndexIDMap2` (`add_with_ids`).
+
+The gold-index search itself is timed separately (`eval_overhead_s` / `eval_overhead_ms_avg`) and excluded from `wall_s`/QPS/per-query latency in both `run_bench_mpi.py` and `run_bench.py` — it's an evaluation-only cost, not part of the production pipeline, so it must not dilute `overlap_savings`/`pipeline_speedup` or the QPS-vs-shards curve `fit_scaling_law` consumes.
+
+---
+
+## local_top_m vs global_top_k
+
+```mermaid
+flowchart LR
+  q[Query vector] --> s1[Shard 1\nsearch top-M]
+  q --> s2[Shard 2\nsearch top-M]
+  q --> sS[Shard S\nsearch top-M]
+
+  s1 --> merge2[parallel_merge_topk\nT threads, heap sort]
+  s2 --> merge2
+  sS --> merge2
+
+  merge2 --> rerank2[BM25 rerank\nstage 4]
+  rerank2 --> out2[Return top-k]
+
+  noteM[M ≥ k\nlarger M → better recall\nbut more comms + merge work] -.-> s1
+```
+
+---
+
+## Latency decomposition
+
+```mermaid
+flowchart TD
+  start[per-query wall clock] --> enc3[Stage 1: encode\ntransformer inference]
+  enc3 --> fanout[Stage 2a: MPI bcast\nfan-out query vectors]
+  fanout --> search[Stage 2b: shard FAISS search\nOMP batch, top-M per shard]
+  search --> gather[Stage 2c: MPI gather\ncollect candidate lists]
+  gather --> merge3[Stage 3: parallel heap merge\nThreadPoolExecutor T threads]
+  merge3 --> rerank3[Stage 4: BM25 rerank\nTF×IDF lexical scoring]
+  rerank3 --> stop[record latency\ncompute recall]
+  stop --> stats[p50/p95/p99 and QPS\nper-stage avg ms\noverlap_savings ms]
+```
+
+`overlap_savings = max(0, sequential_sum_of_stages − wall_time)` — a positive value proves task parallelism reduced end-to-end latency. "compute recall" (the exact gold-index search) is timed out-of-band and subtracted from `wall_time` before this is computed — see the note in [Recall@k and gold reference](#recallk-and-gold-reference) above.
+
+---
+
+## File map
+
+### Core library — `src/sharded_faiss/`
+
+```
+config.py
+  IndexConfig     — FAISS index params (kind, dim, nlist, nprobe, omp_threads)
+  PipelineConfig  — pipeline knobs (mpi_batch_size, merge_threads, use_rerank, timeout_s, queue depths)
+  BuildConfig     — offline build params (parallel_build flag)
+  QueryConfig     — query-time params
+
+embed/encoder.py
+  Encoder         — sentence-transformers wrapper; lazy-loads model, normalises embeddings
+
+shard/partition.py
+  hash_partition  — stable id % shard_count assignment
+
+shard/storage.py
+  ShardStore      — write/load vectors.npy, ids.npy, meta.jsonl
+
+index/faiss_factory.py
+  build_index     — builds Flat / IVF-Flat / HNSW / IVF-PQ; wraps with IndexIDMap2 for stable ids
+  _effective_nlist — clamps IVF nlist to shard size (~39+ pts/centroid, sqrt(n) heuristic)
+                     instead of collapsing to n (1 pt/cluster) on small shards
+  save_index      — serialise index + config JSON
+  load_index      — deserialise index
+  set_faiss_threads — calls faiss.omp_set_num_threads()
+
+index/search.py
+  search_topk         — single query (1, d) → SearchResult
+  batch_search_topk   — matrix (nq, d) → BatchSearchResult; triggers FAISS internal OpenMP
+
+merge/topk.py
+  CandidateList        — (ids, scores) dataclass
+  merge_topk           — sequential min-heap merge, O(S·M log k)
+  parallel_merge_topk  — two-level ThreadPoolExecutor merge, O((S/T)·M log k + T log k)
+
+rerank/bm25.py
+  BM25Index            — TF×IDF lexical reranker (Stage 4)
+    .build(texts, ids) — builds IDF table, tokenises corpus
+    .rerank(query, candidate_ids, top_k) — scores and re-orders candidates
+    .score_batch(...)  — returns (score, id) pairs for score fusion
+
+distributed/mpi_topology.py
+  MpiTopology          — rank role logic (coordinator_rank=0, shard_id=rank-1)
+
+observability/metrics.py
+  StageTimes       — per-query timing struct (encode_s, fanout_s, search_s, gather_s, merge_s, rerank_s)
+  PipelineStats    — aggregates StageTimes; computes overlap_savings and pipeline_speedup
+  Timer            — context-manager stopwatch (.dt after exit)
+
+io.py
+  read_jsonl       — streaming JSONL reader
+```
+
+### Scripts — `scripts/`
+
+```
+make_toy_dataset.py     — generate synthetic {id, text} JSONL corpus
+
+build_index.py          — embed corpus → hash partition → build S shard indexes in parallel
+                          (ThreadPoolExecutor, one worker per shard; FAISS OMP per build)
+
+run_bench_single.py     — single-node FAISS baseline: build index + gold, measure recall/QPS
+                          uses Timer for per-operation timing
+
+run_bench_mpi.py        — 4-stage pipeline benchmark (two modes):
+  Standalone mode         3-thread pipeline: Enc Thread-1 | Srch Thread-2 | Merg Thread-3
+                          straggler timeout via concurrent.futures.wait
+  MPI mode (mpirun)       coordinator: 3-thread pipeline (Enc + MPI main + Merger)
+                          shard ranks: batch_search_topk (OMP) + gather, or isend-only
+                          when --timeout-s > 0 (no comm.gather() call on that path —
+                          the coordinator drains it with irecv/.test()/.cancel() instead;
+                          mixing the two would be a mismatched collective call count)
+                          reports eval_overhead_ms (recall-eval time, excluded from QPS)
+
+run_bench.py            — multi-shard sweep with per-stage timing table and scaling law fit
+                          --rtt-ms records the network condition a run was collected under
+                          outputs JSONL results (+ eval_overhead_ms_avg, rtt_ms) + .fit.json
+                          (α, β, γ — β is 0 unless the input spans >1 RTT condition)
+
+test_sharded_correctness.py — correctness check: sharded top-k == gold Flat top-k
+
+build_indexes_sweep.py  — builds indexes/DATASET/sS/ for multiple shard counts S
+
+run_config.py           — YAML-driven script runner (works when python not on PATH)
+
+docker_mpi_sim.sh       — container entrypoint: make toy data → build indexes → mpirun bench
+
+wan_emulation.sh        — Linux tc/netem RTT/loss emulation helper
+```
+
+### Config examples — `configs/`
+
+YAML files passed to `run_config.py` for reproducible experiment runs.
+
+### Deployment — `docker-compose.yml`, `Dockerfile`, `k8s/`
+
+- `Dockerfile` installs Open MPI + CPU-only torch + project deps.
+- `docker-compose.yml` — `mpi-sim` service: runs all MPI ranks in one container (process-level simulation with shared-memory MPI).
+- `k8s/` — namespace + Jobs with `emptyDir` (ephemeral) or PVC (persistent) storage.
+
+---
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `OMP_NUM_THREADS` | FAISS OpenMP thread count on shard ranks |
+| `HF_HOME` | Hugging Face model cache directory |
+| `HF_TOKEN` | Avoids Hub rate-limits on model download |
+| `TOKENIZERS_PARALLELISM` | Set to `false` to avoid tokenizer thread warnings |
+
+---
+
+## How to reproduce the benchmark
+
+```bash
+# 1. install
+python3 -m venv .venv && source .venv/bin/activate && pip install -e .
+
+# 2. generate data
+python scripts/make_toy_dataset.py --out data/toy.jsonl --n 3000
+
+# 3. build sharded indexes (parallel, with OpenMP)
+python scripts/build_index.py \
+  --input-jsonl data/toy.jsonl --out indexes/toy/s4 \
+  --shards 4 --index-kind ivf_flat --omp-threads 4
+
+# 4. standalone pipeline (no MPI needed — 4-stage thread pipeline)
+python scripts/run_bench_mpi.py \
+  --index-root indexes/toy/s4 --shards 4 \
+  --mpi-batch 16 --merge-threads 4 --use-rerank
+
+# 5. MPI pipeline (5 ranks = 1 coordinator + 4 shards)
+mpirun --oversubscribe -np 5 python scripts/run_bench_mpi.py \
+  --index-root indexes/toy/s4 --shards 4 \
+  --mpi-batch 16 --merge-threads 4 --use-rerank
+
+# 6. Docker Compose (recommended for reproducible simulation)
+docker compose build && docker compose run --rm mpi-sim
+```
+
+Pipeline output includes:
+```
+Sharded-pipeline (standalone) results: q=200 shards=4 mean_recall@10=... p50_ms=... p95_ms=... p99_ms=... QPS=... eval_overhead_ms=...
+[standalone-pipeline] pipeline report:
+  queries=200  QPS=...  wall=...ms  seq_sum=...ms
+  overlap_savings=...ms  speedup=...x
+  stage_avg: encode=...ms search=...ms merge=...ms rerank=...ms
+```
+
+`eval_overhead_ms` is the exact gold-index recall search — timed and excluded from `wall`/QPS above, not a pipeline stage.
