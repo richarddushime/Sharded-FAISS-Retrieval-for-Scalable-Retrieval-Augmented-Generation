@@ -1,0 +1,42 @@
+cff-version: 1.2.0
+title: Sharded FAISS Retrieval for Scalable Retrieval-Augmented Generation
+message: >-
+  If you use this software or its results, please cite both the software
+  (this file) and the accompanying paper listed under preferred-citation.
+type: software
+authors:
+  - family-names: Dushime Mudahera
+    given-names: Richard
+    affiliation: Università degli Studi di Messina
+repository-code: >-
+  https://github.com/richarddushime/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation
+abstract: >-
+  An MPI-sharded FAISS vector retrieval system for retrieval-augmented
+  generation. Corpus shards are searched in parallel by MPI ranks (data
+  parallelism) while a coordinator overlaps four algorithmically distinct
+  stages — transformer encoding, ANN search, heap-based top-k merge, and
+  BM25 lexical reranking — across successive query micro-batches (task
+  parallelism), with FAISS OpenMP threading inside each shard.
+keywords:
+  - high-performance computing
+  - MPI
+  - OpenMP
+  - FAISS
+  - approximate nearest neighbour search
+  - retrieval-augmented generation
+  - information retrieval
+  - BEIR
+license: MIT
+version: 0.2.0
+date-released: '2026-09-03'
+preferred-citation:
+  type: unpublished
+  title: Sharded FAISS Retrieval for Retrieval-Augmented Generation
+  authors:
+    - family-names: Dushime Mudahera
+      given-names: Richard
+      affiliation: Università degli Studi di Messina
+  year: 2026
+  notes: >-
+    Course paper, High Performance Computing, Università degli Studi di
+    Messina (supervisor: Prof. Salvatore Distefano). Source: paper/main.tex.
