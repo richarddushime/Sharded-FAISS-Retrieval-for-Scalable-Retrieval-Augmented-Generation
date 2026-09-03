@@ -11,8 +11,35 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+.venv/
 
-results/
+# ── Regenerable inputs ────────────────────────────────────────────────────
+# Corpora and FAISS indexes are large and fully reconstructible from
+# scripts/ingest_beir.py + scripts/build_index.py. Provenance and checksums
+# for what belongs here are tracked in docs/DATA.md instead of the bytes.
 data/
 indexes/
 .cache/
+
+# ── Results are artifact evidence and ARE tracked ─────────────────────────
+# results/{raw,processed,figures} is committed on purpose: it is the measured
+# record backing the paper's claims. Only scratch runs are excluded.
+results/scratch/
+results/**/*.tmp
+
+dashboard/control_state.json
+
+# LaTeX build artifacts (sources in paper/ are tracked; build outputs are not)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.toc
+paper/*.fls
+paper/*.fdb_latexmk
+paper/main.pdf
+paper/report.pdf
+paper/proposal.pdf
+
+.claude/

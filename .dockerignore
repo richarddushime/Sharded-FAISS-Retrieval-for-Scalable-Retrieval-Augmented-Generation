@@ -1,6 +1,7 @@
 .git
 .github
 .venv
+.claude
 __pycache__
 *.py[cod]
 *.egg-info
@@ -8,11 +9,22 @@ __pycache__
 .ruff_cache
 .mypy_cache
 .DS_Store
+
+# Regenerable and large: the container fetches/builds these itself into volumes.
 data/
 indexes/
-results/
 .cache
-docs/*.aux
-docs/*.log
-docs/*.out
-docs/*.pdf
+
+# results/ is deliberately NOT ignored — the committed evidence is copied into
+# the image so the smoke tier can verify it without network access.
+results/scratch/
+
+# Prose docs and third-party PDFs add ~2 MB of build context for no runtime use.
+docs/
+dashboard/
+
+# LaTeX build outputs (paper sources themselves are copied).
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.pdf
