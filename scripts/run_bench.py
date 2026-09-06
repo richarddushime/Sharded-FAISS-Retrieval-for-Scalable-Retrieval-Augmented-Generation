@@ -14,15 +14,15 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 
 from sharded_faiss.embed.encoder import Encoder
 from sharded_faiss.index.faiss_factory import build_index, load_index, set_faiss_threads
-from sharded_faiss.index.search import search_topk, batch_search_topk
-from sharded_faiss.merge.topk import CandidateList, merge_topk, parallel_merge_topk
+from sharded_faiss.index.search import search_topk
+from sharded_faiss.merge.topk import CandidateList, parallel_merge_topk
 from sharded_faiss.observability.metrics import PipelineStats, StageTimes, Timer
 from sharded_faiss.rerank.bm25 import BM25Index
 from sharded_faiss.shard.storage import ShardStore
@@ -87,8 +87,8 @@ def bench_sharded_standalone(
         all_ids.append(ids)
         all_vecs.append(vecs)
         texts = [
-            json.loads(l)["text"]
-            for l in (shard_dir / "meta.jsonl").read_text().splitlines()
+            json.loads(line)["text"]
+            for line in (shard_dir / "meta.jsonl").read_text().splitlines()
         ]
         all_texts.extend(texts)
 
@@ -106,7 +106,7 @@ def bench_sharded_standalone(
     meta0 = (index_root / "shard_0000" / "meta.jsonl").read_text().splitlines()
     rng = np.random.default_rng(seed)
     q_lines = rng.choice(meta0, size=min(queries, len(meta0)), replace=False)
-    q_texts = [json.loads(l)["text"] for l in q_lines]
+    q_texts = [json.loads(line)["text"] for line in q_lines]
 
     with Timer() as t_enc:
         q_vecs = encoder.encode_texts(q_texts, batch_size=batch_size)
@@ -232,7 +232,7 @@ def _print_table(rows: list[BenchResult]) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--index-base", type=Path, default=Path("indexes"))
-    ap.add_argument("--dataset", type=str, default="toy")
+    ap.add_argument("--dataset", type=str, default="scifact")
     ap.add_argument("--shards-list", type=str, default="1,2,4")
     ap.add_argument("--model", type=str, default="sentence-transformers/all-MiniLM-L6-v2")
     ap.add_argument("--batch-size", type=int, default=64)

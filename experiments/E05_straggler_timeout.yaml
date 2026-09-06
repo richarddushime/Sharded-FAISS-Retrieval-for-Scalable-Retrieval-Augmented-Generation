@@ -1,0 +1,31 @@
+id: E05
+title: Straggler timeout — tail latency vs. recall
+claim: >-
+  A per-round timeout bounds p99 latency by dropping slow shards, trading a
+  measurable amount of recall for a measurable amount of tail latency.
+tier: full
+paper_ref: "Section VI-D"
+depends_on: [E03]
+
+steps:
+  - name: wait-all baseline
+    run: >-
+      mpirun --oversubscribe -np 5 python scripts/run_bench_mpi.py
+      --index-root indexes/scifact/s4 --shards 4 --timeout-s 0
+    expect: "full recall; p99 set by the slowest shard"
+  - name: sweep the cutoff
+    run: >-
+      for t in 0.10 0.05 0.02 0.01; do
+        mpirun --oversubscribe -np 5 python scripts/run_bench_mpi.py
+        --index-root indexes/scifact/s4 --shards 4 --timeout-s $t; done
+    expect: "p99 falls monotonically; recall degrades gracefully, not off a cliff"
+
+outputs:
+  - results/raw/timeout_sweep.jsonl
+
+notes: >-
+  The timeout path uses non-blocking irecv/isend exclusively and never mixes with
+  the collective gather used on the wait-all path — mismatched collective call
+  counts across ranks are undefined behaviour in the MPI standard. A real WAN
+  deployment additionally needs an ACK handshake so a cancelled shard learns its
+  result was discarded; that is not implemented.

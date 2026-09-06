@@ -1,0 +1,75 @@
+{
+  "figures": {
+    "overlap_scaling.pdf": {
+      "plotted": [
+        {
+          "corpus": "scifact",
+          "mode": "standalone",
+          "overlap_savings_ms": 216.6,
+          "pipeline_speedup": 1.03
+        },
+        {
+          "corpus": "trec-covid-50k",
+          "mode": "standalone",
+          "overlap_savings_ms": 556.5,
+          "pipeline_speedup": 1.08
+        },
+        {
+          "corpus": "scifact",
+          "mode": "mpi",
+          "overlap_savings_ms": 347.0,
+          "pipeline_speedup": 1.05
+        },
+        {
+          "corpus": "trec-covid-50k",
+          "mode": "mpi",
+          "overlap_savings_ms": 818.6,
+          "pipeline_speedup": 1.13
+        }
+      ],
+      "source": "results/raw/overlap_runs.json",
+      "source_sha256": "eeb9e72a34479730711beb9252220d73a8e73d6d2be41382d7db7b8a2d6195be"
+    },
+    "scifact_scaling.pdf": {
+      "plotted": [
+        {
+          "qps": 1589.0943,
+          "recall_at_10": 0.9655,
+          "shards": 1
+        },
+        {
+          "qps": 1535.4003,
+          "recall_at_10": 0.986,
+          "shards": 2
+        },
+        {
+          "qps": 1445.3637,
+          "recall_at_10": 0.9975,
+          "shards": 4
+        }
+      ],
+      "recall_target": 0.92,
+      "source": "results/raw/scifact_bench.jsonl",
+      "source_sha256": "eb0265a32dc32c8d87d8ad607156bf258a91cc1591f6aea208ed10ced23e6a75"
+    }
+  },
+  "generated_by": "paper/gen_assets.py",
+  "tables": {
+    "overlap.tex": {
+      "source": "results/raw/overlap_runs.json",
+      "source_sha256": "eeb9e72a34479730711beb9252220d73a8e73d6d2be41382d7db7b8a2d6195be"
+    },
+    "pipeline_stages.tex": {
+      "source": "results/raw/pipeline_stages.json",
+      "source_sha256": "2500e99133c5acff5e5bf7cf9bc665bc5bdc699376a2d02e6e106586b4f88d77"
+    },
+    "probe_confound.tex": {
+      "source": "results/raw/probe_confound.json",
+      "source_sha256": "baad146d52d7fe160fc8f1d859082120470842898087e3cbb854e414dc7d8e86"
+    },
+    "shard_sweep.tex": {
+      "source": "results/raw/scifact_bench.jsonl",
+      "source_sha256": "eb0265a32dc32c8d87d8ad607156bf258a91cc1591f6aea208ed10ced23e6a75"
+    }
+  }
+}

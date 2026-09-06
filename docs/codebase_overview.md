@@ -218,7 +218,11 @@ io.py
 ### Scripts — `scripts/`
 
 ```
-make_toy_dataset.py     — generate synthetic {id, text} JSONL corpus
+ingest_beir.py          — pull a real BEIR benchmark corpus (scifact = quick/small, trec-covid
+                          = clears the N>=100k target): converts corpus.jsonl to this project's
+                          {id, text} schema, plus a matching *_queries.jsonl / *_qrels_<split>.tsv
+                          (remapped ids) for future recall-against-ground-truth eval, and an
+                          *.id_map.json back to the original BEIR _id strings
 
 build_index.py          — embed corpus → hash partition → build S shard indexes in parallel
                           (ThreadPoolExecutor, one worker per shard; FAISS OMP per build)
@@ -241,13 +245,15 @@ run_bench.py            — multi-shard sweep with per-stage timing table and sc
                           outputs JSONL results (+ eval_overhead_ms_avg, rtt_ms) + .fit.json
                           (α, β, γ — β is 0 unless the input spans >1 RTT condition)
 
-test_sharded_correctness.py — correctness check: sharded top-k == gold Flat top-k
+check_shard_correctness.py — correctness check: sharded top-k == gold Flat top-k
 
 build_indexes_sweep.py  — builds indexes/DATASET/sS/ for multiple shard counts S
 
 run_config.py           — YAML-driven script runner (works when python not on PATH)
 
-docker_mpi_sim.sh       — container entrypoint: make toy data → build indexes → mpirun bench
+docker_mpi_sim.sh       — container entrypoint: ingest_beir.py pulls BEIR_DATASET (default
+                          "trec-covid", ~171k docs; BEIR_DATASET=scifact for a ~5k-doc
+                          faster backup) → build indexes → mpirun bench
 
 wan_emulation.sh        — Linux tc/netem RTT/loss emulation helper
 ```
@@ -256,9 +262,9 @@ wan_emulation.sh        — Linux tc/netem RTT/loss emulation helper
 
 YAML files passed to `run_config.py` for reproducible experiment runs.
 
-### Deployment — `docker-compose.yml`, `Dockerfile`, `k8s/`
+### Deployment — `docker-compose.yml`, `docker/Dockerfile`, `k8s/`
 
-- `Dockerfile` installs Open MPI + CPU-only torch + project deps.
+- `docker/Dockerfile` installs Open MPI + CPU-only torch + project deps.
 - `docker-compose.yml` — `mpi-sim` service: runs all MPI ranks in one container (process-level simulation with shared-memory MPI).
 - `k8s/` — namespace + Jobs with `emptyDir` (ephemeral) or PVC (persistent) storage.
 
@@ -281,22 +287,26 @@ YAML files passed to `run_config.py` for reproducible experiment runs.
 # 1. install
 python3 -m venv .venv && source .venv/bin/activate && pip install -e .
 
-# 2. generate data
-python scripts/make_toy_dataset.py --out data/toy.jsonl --n 3000
+# 2. get a corpus (real BEIR benchmark data; --list shows sizing options)
+python scripts/ingest_beir.py --dataset scifact --out data/scifact.jsonl
+#    real N>=100k scaling target instead: --dataset trec-covid (~171k docs)
 
 # 3. build sharded indexes (parallel, with OpenMP)
 python scripts/build_index.py \
-  --input-jsonl data/toy.jsonl --out indexes/toy/s4 \
+  --input-jsonl data/scifact.jsonl --out indexes/scifact/s4 \
   --shards 4 --index-kind ivf_flat --omp-threads 4
+#    macOS: if this segfaults / prints "OMP: Error #15", torch + faiss-cpu are
+#    loading two OpenMP runtimes — prefix with OMP_NUM_THREADS=1 KMP_DUPLICATE_LIB_OK=TRUE
+#    or use Docker Compose (step 6), which avoids it entirely.
 
 # 4. standalone pipeline (no MPI needed — 4-stage thread pipeline)
 python scripts/run_bench_mpi.py \
-  --index-root indexes/toy/s4 --shards 4 \
+  --index-root indexes/scifact/s4 --shards 4 \
   --mpi-batch 16 --merge-threads 4 --use-rerank
 
 # 5. MPI pipeline (5 ranks = 1 coordinator + 4 shards)
 mpirun --oversubscribe -np 5 python scripts/run_bench_mpi.py \
-  --index-root indexes/toy/s4 --shards 4 \
+  --index-root indexes/scifact/s4 --shards 4 \
   --mpi-batch 16 --merge-threads 4 --use-rerank
 
 # 6. Docker Compose (recommended for reproducible simulation)

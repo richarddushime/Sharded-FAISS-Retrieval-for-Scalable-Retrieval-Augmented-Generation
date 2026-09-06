@@ -1,4 +1,5 @@
-# Optional: persist toy data + built indexes between Job retries.
+# Optional: persist the ingested corpus + built indexes between Job retries
+# (avoids re-downloading the BEIR corpus on every retry).
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

@@ -31,7 +31,10 @@ version: 0.2.0
 date-released: '2026-09-03'
 preferred-citation:
   type: unpublished
-  title: Sharded FAISS Retrieval for Retrieval-Augmented Generation
+  title: >-
+    Sharded FAISS Retrieval with Hybrid MPI+OpenMP Parallelism:
+    Decomposition, Communication, Aggregation, Mapping, and a Study of
+    Correctness and Measurement Validity
   authors:
     - family-names: Dushime Mudahera
       given-names: Richard

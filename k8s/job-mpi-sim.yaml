@@ -1,4 +1,7 @@
-# Single-pod Job: builds toy corpus + sharded indexes, then runs mpirun (1 coord + S shards).
+# Single-pod Job: pulls a real BEIR corpus (default "trec-covid", ~171k docs —
+# clears this project's N>=100k scaling target) + builds sharded indexes, then
+# runs mpirun (1 coord + S shards). Set BEIR_DATASET=scifact below for a much
+# smaller/faster backup (~5k docs) when trec-covid's size is impractical.
 # Prereq: image available to the cluster (push to registry or kind load).
 #
 #   docker build -t sharded-faiss-retrieval:local .
@@ -33,8 +36,10 @@ spec:
               value: /scratch/hf
             - name: SHARDS
               value: "4"
-            - name: TOY_N
-              value: "3000"
+            - name: BEIR_DATASET
+              value: "trec-covid"   # or scifact (smaller/faster backup)
+            - name: BEIR_MAX_DOCS
+              value: ""             # optional cap, e.g. "50000"
           # envFrom:
           #   - secretRef:
           #       name: huggingface-token
@@ -43,13 +48,18 @@ spec:
             - |
               set -euo pipefail
               mkdir -p /scratch/hf /data /indexes
-              export DATA_DIR=/data INDEX_ROOT=/indexes/toy/s${SHARDS}
-              if [[ ! -s /data/toy.jsonl ]]; then
-                python scripts/make_toy_dataset.py --out /data/toy.jsonl --n "${TOY_N}"
+              CORPUS_JSONL="/data/${BEIR_DATASET}.jsonl"
+              if [[ ! -s "${CORPUS_JSONL}" ]]; then
+                INGEST_ARGS=(--dataset "${BEIR_DATASET}" --out "${CORPUS_JSONL}" --raw-dir /data/beir_raw)
+                if [[ -n "${BEIR_MAX_DOCS}" ]]; then
+                  INGEST_ARGS+=(--max-docs "${BEIR_MAX_DOCS}")
+                fi
+                python scripts/ingest_beir.py "${INGEST_ARGS[@]}"
               fi
+              export DATA_DIR=/data INDEX_ROOT="/indexes/${BEIR_DATASET}/s${SHARDS}"
               if [[ ! -f "${INDEX_ROOT}/shard_0000/faiss.index" ]]; then
                 python scripts/build_index.py \
-                  --input-jsonl /data/toy.jsonl \
+                  --input-jsonl "${CORPUS_JSONL}" \
                   --out "${INDEX_ROOT}" \
                   --shards "${SHARDS}" \
                   --index-kind flat

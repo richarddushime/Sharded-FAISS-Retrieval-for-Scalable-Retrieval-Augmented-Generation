@@ -15,8 +15,8 @@ from __future__ import annotations
 import collections
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Sequence
 
 
 def _tokenize(text: str) -> list[str]:
@@ -46,7 +46,7 @@ class BM25Index:
         ids: Sequence[int],
         k1: float = 1.5,
         b: float = 0.75,
-    ) -> "BM25Index":
+    ) -> BM25Index:
         """Build IDF table and tokenised document store from raw texts + doc ids."""
         doc_tokens = [_tokenize(t) for t in texts]
         N = len(doc_tokens)

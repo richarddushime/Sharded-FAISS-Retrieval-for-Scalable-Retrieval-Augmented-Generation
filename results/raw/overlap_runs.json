@@ -1,0 +1,15 @@
+{
+  "_provenance": {
+    "description": "Task-parallel pipeline overlap measurements (Stage 1/3/4 hidden behind Stage 2), 200 queries per condition.",
+    "produced_by": "scripts/run_bench_mpi.py --use-rerank (standalone and mpirun -np 5)",
+    "transcribed_from": "docs/implementation.md, changelog item 7",
+    "caveat": "One run per condition; no repeat-run variance is available, so these are point measurements, not means with error bars. The trec-covid corpus was capped at 50,000 docs via ingest_beir.py --max-docs (12,500 docs/shard at S=4), not the full ~171k.",
+    "recorded": "2026-09-03"
+  },
+  "runs": [
+    {"corpus": "scifact",        "n_docs": 5183,  "mode": "standalone", "shards": 4, "queries": 200, "overlap_savings_ms": 216.6, "pipeline_speedup": 1.03},
+    {"corpus": "trec-covid-50k", "n_docs": 50000, "mode": "standalone", "shards": 4, "queries": 200, "overlap_savings_ms": 556.5, "pipeline_speedup": 1.08},
+    {"corpus": "scifact",        "n_docs": 5183,  "mode": "mpi",        "shards": 4, "queries": 200, "overlap_savings_ms": 347.0, "pipeline_speedup": 1.05},
+    {"corpus": "trec-covid-50k", "n_docs": 50000, "mode": "mpi",        "shards": 4, "queries": 200, "overlap_savings_ms": 818.6, "pipeline_speedup": 1.13}
+  ]
+}

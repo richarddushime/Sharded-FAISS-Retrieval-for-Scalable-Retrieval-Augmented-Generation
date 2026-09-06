@@ -1,0 +1,36 @@
+id: E02
+title: Throughput and recall vs. shard count
+claim: >-
+  Recall@10 stays at or above the 0.92 acceptance target as S grows, while QPS
+  follows QPS ~= S / (alpha*log S + beta*RTT + gamma).
+tier: full
+paper_ref: "Section VI-A; Figure 1; Table 1"
+depends_on: [E01]
+
+setup:
+  - python scripts/ingest_beir.py --dataset scifact --out data/scifact.jsonl
+  - >-
+    python scripts/build_indexes_sweep.py --input-jsonl data/scifact.jsonl
+    --index-base indexes --dataset scifact --shards-list 1,2,4 --index-kind ivf_flat
+
+steps:
+  - name: shard-count sweep
+    run: >-
+      python scripts/run_bench.py --index-base indexes --dataset scifact
+      --shards-list 1,2,4 --merge-threads 4 --use-rerank
+      --out results/raw/scifact_bench.jsonl
+    expect: >-
+      per-stage timing table printed; recall@10 >= 0.92 at every S;
+      fitted alpha > 0
+
+outputs:
+  - results/raw/scifact_bench.jsonl
+  - results/processed/scifact_bench.fit.json
+
+verify:
+  - pytest tests/test_results_integrity.py -q
+  - python paper/gen_assets.py     # Figure 1 and the stage table are drawn from the JSONL above
+
+notes: >-
+  beta is reported as 0.0 here by construction: a local-only sweep spans a single
+  RTT condition, in which beta is collinear with the intercept. See E04.

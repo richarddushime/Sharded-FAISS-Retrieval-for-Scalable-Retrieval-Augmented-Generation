@@ -253,35 +253,35 @@ class PipelineStats:
 The benchmark output looks like:
 
 ```
-[mpi-pipeline] pipeline report:
-  queries=200  QPS=1235.2  wall=162.0ms  seq_sum=210.4ms
-  overlap_savings=48.4ms  speedup=1.30x
-  stage_avg: encode=0.38ms search=0.71ms merge=0.04ms rerank=0.02ms
+[standalone-pipeline] pipeline report:
+  queries=200  QPS=27.7  wall=7214.6ms  seq_sum=7431.2ms
+  overlap_savings=216.6ms  speedup=1.03x
+  stage_avg: encode=36.28ms search=0.17ms merge=0.03ms rerank=0.67ms
 ```
 
-A 1.30× speedup from task parallelism — measurable and reproducible.
+A 1.03× speedup from task parallelism on this corpus — modest, but measurable and reproducible; embedding dominates the other stages at this scale, so there's less to overlap (see "MPI overhead dominates" below).
 
 ---
 
-## Benchmark results (toy corpus, N=3,000)
+## Benchmark results (BEIR `scifact`, N=5,183)
 
-These are real numbers from the artifact on a toy corpus of 3,000 passages, *k* = 10, *M* = 50:
+These are real numbers from the artifact on the BEIR `scifact` corpus — real IR-benchmark passages with genuine queries and relevance judgments, not synthetic text — *k* = 10, *M* = 50 (superseding an earlier toy-corpus run of this same table; `scripts/ingest_beir.py` pulls this and any other BEIR corpus, e.g. `--dataset trec-covid` for the ~171k-doc run that actually clears the project's *N* ≥ 100k scaling target):
 
 | Mode | Shards *S* | Recall@10 | p50 (ms) | p99 (ms) | QPS |
 |---|---|---|---|---|---|
-| Single-node Flat | 1 | 1.000 | 0.09 | 0.09 | 6,462 |
-| Sharded standalone | 1 | 1.000 | 0.14 | 0.88 | 5,970 |
-| Sharded standalone | 2 | 1.000 | 0.15 | 0.44 | 6,100 |
-| Sharded standalone | 4 | 1.000 | 0.20 | 0.50 | 5,089 |
-| MPI (Docker, 1 container) | 4 | 1.000 | — | 2.50 | 1,235 |
+| Single-node Flat | 1 | 1.000 | 0.12 | 0.20 | 7,086 |
+| Sharded standalone | 1 | 0.966 | 0.60 | 1.24 | 1,589 |
+| Sharded standalone | 2 | 0.986 | 0.59 | 1.45 | 1,535 |
+| Sharded standalone | 4 | 0.998 | 0.65 | 1.28 | 1,445 |
+| MPI (mpirun, 5 ranks, local) | 4 | 0.998 | 8.63 | 375.81 | 27 |
 
 A few observations:
 
-**Recall@10 = 1.000 across all configurations.** This is expected for a small exact Flat corpus with *M* >> *k*. The interesting recall experiments happen with approximate indexes (IVF, HNSW, IVF-PQ) on larger corpora, where shard-level approximation and limited *M* cause recall to drop below 1.0.
+**Recall@10 now actually moves with shard count** (0.966 → 0.986 → 0.998), instead of sitting pinned at 1.000 everywhere the way it did on the old toy corpus — real passages have real semantic structure for IVF quantization and BM25 reranking to act on. With only 200 queries per point this is one measurement, not a fitted trend; more queries and repeated seeds would be needed to treat this as a real recall-vs-*S* curve.
 
-**MPI overhead dominates at small scale.** The jump from 5,089 QPS (4-shard standalone) to 1,235 QPS (4-shard MPI) shows that at *N* = 3,000, the per-query MPI bcast/gather overhead exceeds the search savings from sharding. At *N* ≥ 100,000 with an IVF or HNSW index (where single-shard search takes tens of milliseconds), the balance reverses: MPI overhead becomes a small fraction of search time, and throughput scales near-linearly with *S*.
+**MPI overhead dominates at small scale.** The jump from ~1,445 QPS (4-shard standalone) to 27 QPS (4-shard MPI, 5 real OS processes via `mpirun`) shows that at *N* = 5,183, per-query MPI bcast/gather overhead vastly exceeds the search savings from sharding — the standalone path amortizes embedding across a thread pipeline, while the MPI path pays full per-query coordination cost with a small `--mpi-batch`. At *N* ≥ 100,000 with an IVF or HNSW index (where single-shard search takes tens of milliseconds), the balance reverses: MPI overhead becomes a small fraction of search time, and throughput scales near-linearly with *S*. `scripts/ingest_beir.py --dataset trec-covid` (~171k docs) is the path to that experiment.
 
-**The meaningful scaling experiments are TBD** — they require a corpus ≥ 100k documents and approximate indexes. The toy corpus validates correctness and measures the pipeline overhead; the full experiments fit scaling law parameters α and γ:
+**The meaningful scaling experiments are still TBD** — they require a corpus ≥ 100k documents (`scifact` alone doesn't clear that bar) and a sweep across approximate index families. This run validates correctness and measures pipeline overhead on real data; the full experiments fit scaling law parameters α, β, γ:
 
 $$\text{QPS} \approx \frac{S}{\alpha \log S + \beta \cdot \text{RTT} + \gamma}$$
 
@@ -310,21 +310,24 @@ The artifact requires Python ≥ 3.10, FAISS, mpi4py, and sentence-transformers.
 ```bash
 git clone <repo>
 docker compose build
-docker compose run --rm mpi-sim
+docker compose run --rm mpi-sim   # defaults to BEIR trec-covid, ~171k docs
+# smaller/faster: docker compose run --rm -e BEIR_DATASET=scifact mpi-sim
 ```
 
 For local Python development:
 
 ```bash
 pip install -e .
-python scripts/make_toy_dataset.py --out data/toy.jsonl --n 3000
+python scripts/ingest_beir.py --dataset scifact --out data/scifact.jsonl
 python scripts/build_index.py \
-  --input-jsonl data/toy.jsonl --out indexes/toy/s4 \
+  --input-jsonl data/scifact.jsonl --out indexes/scifact/s4 \
   --shards 4 --index-kind ivf_flat --omp-threads 4
 python scripts/run_bench_mpi.py \
-  --index-root indexes/toy/s4 --shards 4 \
+  --index-root indexes/scifact/s4 --shards 4 \
   --mpi-batch 16 --merge-threads 4 --use-rerank
 ```
+
+(Want the real *N* ≥ 100k scaling run instead of the quick `scifact` walkthrough above? `python scripts/ingest_beir.py --dataset trec-covid --out data/trec_covid.jsonl` — bigger download, non-trivial CPU embedding time for ~171k docs, but it's the corpus that actually clears the target.)
 
 The `--mpi-batch 16` argument is key: it controls how many queries are bundled per MPI round-trip. Setting it to 1 gives you essentially sequential behavior (encode one query → bcast → gather → merge → repeat). Setting it to 64 lets the pipeline run deep, maximizing the overlap between encoding and searching.
 
@@ -358,7 +361,7 @@ The artifact covers the architecture, all four parallelism axes, and correctness
 
 ---
 
-*The full implementation is available in the repository. The paper (`docs/main.tex`) includes formal system model, MPI protocol description, parallelism taxonomy table, and TikZ pipeline diagrams.*
+*The full implementation is available in the repository. The paper (`paper/main.tex`) includes formal system model, MPI protocol description, parallelism taxonomy table, and TikZ pipeline diagrams.*
 
 ---
 

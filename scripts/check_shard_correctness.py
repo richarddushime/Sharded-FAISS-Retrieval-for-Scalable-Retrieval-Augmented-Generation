@@ -1,3 +1,16 @@
+"""check_shard_correctness.py — end-to-end sharded-vs-exhaustive recall check.
+
+Validates claim C1 (sharding is lossless) against a *real* corpus and real
+embeddings: it re-embeds the shard payloads into one exhaustive index and
+compares its top-k against the merged sharded top-k.
+
+This is the experiment-tier counterpart to tests/test_sharded_equivalence.py,
+which proves the same property on synthetic vectors in milliseconds and without
+a model download. Run this once per built index set; run the pytest version on
+every commit.
+
+    python scripts/check_shard_correctness.py --index-root indexes/scifact/s4 --shards 4
+"""
 from __future__ import annotations
 
 import argparse
@@ -46,7 +59,7 @@ def main() -> None:
     meta0 = (args.index_root / "shard_0000" / "meta.jsonl").read_text(encoding="utf-8").splitlines()
     rng = np.random.default_rng(args.seed)
     q_lines = rng.choice(meta0, size=min(args.queries, len(meta0)), replace=False)
-    queries = [__import__("json").loads(l)["text"] for l in q_lines]
+    queries = [__import__("json").loads(line)["text"] for line in q_lines]
     q_vecs = encoder.encode_texts(queries, batch_size=args.batch_size)
 
     for qi in range(q_vecs.shape[0]):

@@ -1,6 +1,6 @@
 # Implementation Notes
 
-Current state of the artifact aligned with `docs/main.tex` and HPC course requirements.
+Current state of the artifact aligned with `paper/main.tex` and HPC course requirements.
 
 ---
 
@@ -167,6 +167,12 @@ This is data parallelism at build time: same index-build algorithm on disjoint s
 
 4. **Scaling-law fit had no path to recover β**. `fit_scaling_law` only ever fit the 2-parameter local model (`S/QPS ≈ α·logS + γ`); the proposal's WAN term (`β·RTT`) had no way to enter the fit even once WAN data existed. `run_bench.py` now accepts `--rtt-ms` (recorded per run in `BenchResult.rtt_ms`), and `fit_scaling_law` fits the 3-parameter model `S/QPS ≈ α·logS + β·RTT + γ` whenever the input spans more than one RTT condition, falling back to the 2-parameter fit otherwise.
 
+5. **Toy corpus retired; default corpus is now real BEIR benchmark data.** Added `scripts/ingest_beir.py`, which pulls a BEIR dataset from the public mirror and converts it into this project's `{id, text}` schema, plus a matching `*_queries.jsonl` / `*_qrels_<split>.tsv` (remapped to project ids) for future recall-against-ground-truth evaluation — something the synthetic toy corpus could never provide (BM25/random word-salad text has no real relevance structure to check recall against). `data/toy.jsonl`, `indexes/toy/`, and `results/toy_bench*` were deleted; `indexes/scifact/{s1,s2,s4}` and `results/scifact_bench.jsonl` (BEIR `scifact`, N=5,183) took their place, verified via a real `scripts/build_index.py` + `scripts/run_bench.py` run. Concretely better signal than the toy corpus: recall@10 now actually varies with shard count (0.966 at S=1 → 0.986 at S=2 → 0.998 at S=4) instead of sitting pinned at 1.0000 everywhere — the toy corpus was too easy (near-duplicate short synthetic phrases) to show the recall/sharding trade-off the proposal is about. `make_toy_dataset.py` is kept in the repo as a manual, zero-network last resort (not deleted), but is no longer wired into any entrypoint's default corpus logic.
+
+6. **Docker/K8s corpus upgraded from `scifact` to `trec-covid`, with `scifact` now the fallback (not `make_toy_dataset.py`).** `docker_mpi_sim.sh` and `k8s/job-mpi-sim.yaml` now default `BEIR_DATASET=trec-covid` (~171k docs — clears the `N≥100k` target directly, no `--max-docs` needed), with `BEIR_DATASET=scifact` as an explicit, much cheaper backup (~5k docs, downloads/embeds in under a minute) for CI or low-bandwidth environments — replacing the earlier `CORPUS_SOURCE=beir|toy` toggle, which is gone now that both tiers are real BEIR data. `k8s/job-mpi-sim-emptydir.yaml` (no PVC — nothing persists between runs) deliberately keeps `scifact` as *its* default instead, since paying the ~171k-doc download/embed cost on every single ephemeral run would defeat the point of a quick smoke test; the PVC-backed `job-mpi-sim.yaml` amortizes that cost across retries, which is what makes `trec-covid` practical as *its* default. Both accept `BEIR_MAX_DOCS` to cap either dataset without switching.
+
+7. **Task-parallelism overlap/speedup measured at a second, larger corpus scale (`trec-covid`, capped to 50,000 docs via `--max-docs`, 12,500/shard at S=4 — not the full ~171k).** Motivated by a question about whether the pipeline's task parallelism is genuinely real (answer: yes — `overlap_savings` is measured, not asserted, and can only be positive if the encode/merge/rerank threads actually ran concurrently) and whether it could be made more convincing at larger scale. It measurably improved: standalone `overlap_savings` 216.6ms→556.5ms and speedup 1.03×→1.08×; MPI `overlap_savings` 347.0ms→818.6ms and speedup 1.05×→1.13× (both vs. the `scifact` numbers in item 5, 200 queries each). Notably, the mechanism was *not* what was predicted going in — FAISS's IVF search stayed nearly flat (0.17ms→0.23ms standalone) even at 12,500 vectors/shard, meaning search never became large enough to rival encode's ~36ms the way a naive "bigger corpus → bigger search time" argument would suggest; the improvement is real and reproducible but its exact mechanism (plausibly BM25's larger in-memory corpus, or scheduling variance) isn't fully isolated from a single run each. Recall@10 at this scale: 0.964 (down slightly from `scifact`'s upper range, consistent with a harder, more realistic corpus). The full ~171k-doc run (no `--max-docs` cap) remains future work.
+
 ---
 
 ## Known limitations
@@ -175,25 +181,28 @@ This is data parallelism at build time: same index-build algorithm on disjoint s
 
 2. **Straggler timeout — isend still unmatched under real packet loss/WAN**: the coordinator-side protocol mismatch (comm.gather() vs point-to-point) is fixed (see above), but the deeper issue remains: on a straggler cutoff, the shard's `isend` is never matched by a receive (the coordinator cancelled its `irecv`), so the message is simply abandoned to whatever buffering the MPI implementation provides. That's fine for shared-memory/single-node (as measured above), but for real WAN multi-node deployments a proper ACK handshake is still needed so shards learn their result was dropped rather than leaving it to implementation-defined buffer behavior.
 
-3. **Toy corpus only**: `N=3000` is too small for meaningful scaling. Target `N ≥ 100k` to see IVF/HNSW recall degradation under sharding and realistic communication/merge ratios.
+3. **The corpus actually built/measured so far (BEIR `scifact`, N=5,183) is still below the N≥100k scaling target.** It's real IR-benchmark data (an improvement over the retired toy corpus — see Fixes #5), but still too small to see meaningful IVF/HNSW recall degradation under heavy sharding or realistic communication/merge ratios. Docker/K8s already default to `trec-covid` (~171k docs — see Fixes #6) precisely to close this gap; running that same dataset through `scripts/build_index.py` / `scripts/run_bench.py` locally (or `--dataset fiqa`/`quora` scaled with `--max-docs`) is what's still pending to update Tables 1–2 in `paper/main.tex` and get a real scaling-law fit.
 
-4. **Embedding dominates at small scale**: `T_encode >> T_search` on a toy corpus makes pipeline overlap savings hard to observe. Use `--mpi-batch 64` and a larger corpus.
+4. **Embedding dominates at small scale**: `T_encode >> T_search` on a corpus this size makes pipeline overlap savings hard to observe. Use `--mpi-batch 64` and a larger BEIR corpus (see #3).
 
 5. **BM25 vocabulary loaded from coordinator meta.jsonl only**: currently loads shard_0000's text only for query sampling. Full BM25 build loads all shard meta.jsonl files sequentially — should be parallelised for large corpora.
 
-6. **No unit tests for core algorithms**: `scripts/test_sharded_correctness.py` is integration-style and needs a built index on disk. `merge_topk`/`parallel_merge_topk` (ties, empty candidate lists, `k` > available candidates) and `BM25Index` (empty query, all-OOV tokens) have no isolated unit tests.
+6. **No unit tests for core algorithms**: `scripts/check_shard_correctness.py` is integration-style and needs a built index on disk. `merge_topk`/`parallel_merge_topk` (ties, empty candidate lists, `k` > available candidates) and `BM25Index` (empty query, all-OOV tokens) have no isolated unit tests.
 
 ---
 
 ## Remaining experiments to run
 
 ```bash
+# Get a corpus that actually clears the N>=100k target (see limitation #3)
+python scripts/ingest_beir.py --dataset trec-covid --out data/corpus.jsonl
+
 # Shard scaling (S = 1, 2, 4, 8)
 for S in 1 2 4 8; do
   python scripts/build_index.py --input-jsonl data/corpus.jsonl \
     --out indexes/corpus/s$S --shards $S --index-kind ivf_flat
 done
-python scripts/run_bench.py --index-base indexes/corpus --shards-list 1,2,4,8 \
+python scripts/run_bench.py --index-base indexes --dataset corpus --shards-list 1,2,4,8 \
   --merge-threads 4 --use-rerank --out results/scaling.jsonl
 
 # Pipeline speedup: pipelined vs sequential (--no-rerank --mpi-batch 1 = sequential-like)

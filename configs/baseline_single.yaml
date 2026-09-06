@@ -1,4 +1,4 @@
-input_jsonl: data/toy.jsonl
+input_jsonl: data/scifact.jsonl
 model: sentence-transformers/all-MiniLM-L6-v2
 batch_size: 64
 k: 10

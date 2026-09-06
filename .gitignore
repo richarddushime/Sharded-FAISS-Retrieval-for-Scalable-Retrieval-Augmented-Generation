@@ -43,3 +43,12 @@ paper/report.pdf
 paper/proposal.pdf
 
 .claude/
+
+# Profiling artifacts are tracked evidence (see profiling/README.md); only the
+# very large full-graph PNGs regenerate on demand from the committed .dot files.
+profiling/figures/*_full.png
+# Whole-script profiles are 2.8 MB each and exist only to evidence the startup /
+# network contamination described in profiling/README.md; their flat listings in
+# profiling/results/text/ carry that evidence and are tracked. Regenerate the
+# binaries with profiling/scripts/run_profile.sh.
+profiling/results/pstats/s*.pstats

@@ -1,0 +1,25 @@
+# Paper build. Figures are regenerated from measured results before typesetting,
+# so a committed PDF can never disagree with the numbers in results/.
+PAPER  = main
+PYTHON ?= python3
+
+.PHONY: all figures clean distclean
+
+all: figures $(PAPER).pdf
+
+figures:
+	$(PYTHON) gen_assets.py
+
+# bibtex is allowed to fail on the first pass: the .aux it needs does not exist
+# until pdflatex has run once, and a missing-citation warning is not fatal here.
+$(PAPER).pdf: $(PAPER).tex references.bib
+	pdflatex -interaction=nonstopmode $(PAPER).tex
+	bibtex $(PAPER) || true
+	pdflatex -interaction=nonstopmode $(PAPER).tex
+	pdflatex -interaction=nonstopmode $(PAPER).tex
+
+clean:
+	rm -f *.aux *.bbl *.blg *.log *.out *.toc *.lof *.lot *.fls *.fdb_latexmk
+
+distclean: clean
+	rm -f $(PAPER).pdf

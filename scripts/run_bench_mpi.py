@@ -70,11 +70,10 @@ from sharded_faiss.distributed.mpi_topology import MpiTopology
 from sharded_faiss.embed.encoder import Encoder
 from sharded_faiss.index.faiss_factory import build_index, load_index, set_faiss_threads
 from sharded_faiss.index.search import batch_search_topk, search_topk
-from sharded_faiss.merge.topk import CandidateList, merge_topk, parallel_merge_topk
+from sharded_faiss.merge.topk import CandidateList, parallel_merge_topk
 from sharded_faiss.observability.metrics import PipelineStats, StageTimes, Timer
 from sharded_faiss.rerank.bm25 import BM25Index
 from sharded_faiss.shard.storage import ShardStore
-
 
 # ─── helpers ──────────────────────────────────────────────────────────────────
 
@@ -89,7 +88,7 @@ def _load_query_texts(index_root: Path, shard_0_dir: Path, n: int, seed: int) ->
     meta0 = (shard_0_dir / "meta.jsonl").read_text(encoding="utf-8").splitlines()
     rng = np.random.default_rng(seed)
     chosen = rng.choice(meta0, size=min(n, len(meta0)), replace=False)
-    return [json.loads(l)["text"] for l in chosen]
+    return [json.loads(line)["text"] for line in chosen]
 
 
 def _batched(lst: list, size: int):
@@ -157,7 +156,7 @@ def _run_standalone(args: argparse.Namespace) -> None:
         ids, vecs = store.load_ids_vectors()
         all_ids.append(ids)
         all_vecs.append(vecs)
-        texts = [json.loads(l)["text"] for l in (shard_dir / "meta.jsonl").read_text().splitlines()]
+        texts = [json.loads(line)["text"] for line in (shard_dir / "meta.jsonl").read_text().splitlines()]
         all_texts.extend(texts)
 
     gold_ids_arr = np.concatenate(all_ids).astype(np.int64)
@@ -176,13 +175,13 @@ def _run_standalone(args: argparse.Namespace) -> None:
     meta0 = (args.index_root / "shard_0000" / "meta.jsonl").read_text().splitlines()
     rng = np.random.default_rng(args.seed)
     q_lines = rng.choice(meta0, size=min(args.queries, len(meta0)), replace=False)
-    query_texts = [json.loads(l)["text"] for l in q_lines]
+    query_texts = [json.loads(line)["text"] for line in q_lines]
     batches = list(_batched(query_texts, args.mpi_batch))
 
     # Queues connecting pipeline stages (bounded to limit memory)
-    enc_q: "queue.Queue[tuple | None]" = queue.Queue(maxsize=3)
-    srch_q: "queue.Queue[tuple | None]" = queue.Queue(maxsize=3)
-    merg_q: "queue.Queue[tuple | None]" = queue.Queue(maxsize=3)
+    enc_q: queue.Queue[tuple | None] = queue.Queue(maxsize=3)
+    srch_q: queue.Queue[tuple | None] = queue.Queue(maxsize=3)
+    merg_q: queue.Queue[tuple | None] = queue.Queue(maxsize=3)
 
     recalls: list[float] = []
     latencies: list[float] = []
@@ -214,9 +213,9 @@ def _run_standalone(args: argparse.Namespace) -> None:
                 with cf.ThreadPoolExecutor(max_workers=len(shard_indexes)) as ex:
                     for si, sidx in enumerate(shard_indexes):
                         futs[si] = ex.submit(batch_search_topk, sidx, vecs, args.m)
-                    done, not_done = cf.wait(futs.values(), timeout=args.timeout_s)
+                    done, _pending = cf.wait(futs.values(), timeout=args.timeout_s)
                     shard_results = []
-                    for si, fut in futs.items():
+                    for fut in futs.values():
                         if fut in done:
                             shard_results.append(fut.result())
                         else:
@@ -267,7 +266,9 @@ def _run_standalone(args: argparse.Namespace) -> None:
     th1 = threading.Thread(target=stage1_encode, name="Enc", daemon=True)
     th2 = threading.Thread(target=stage2_search, name="Srch", daemon=True)
     th3 = threading.Thread(target=stage3_merge_rerank, name="Merg", daemon=True)
-    th1.start(); th2.start(); th3.start()
+    th1.start()
+    th2.start()
+    th3.start()
 
     while True:
         item = merg_q.get()
@@ -278,7 +279,9 @@ def _run_standalone(args: argparse.Namespace) -> None:
         latencies.append(st.encode_s + st.search_s + st.merge_s + st.rerank_s)
         ps.add(st)
 
-    th1.join(); th2.join(); th3.join()
+    th1.join()
+    th2.join()
+    th3.join()
     raw_wall_s = time.perf_counter() - t_wall_start
     ps.wall_s = max(0.0, raw_wall_s - eval_overhead_s)
 
@@ -321,10 +324,9 @@ def _run_mpi_coordinator(
 
     batches = list(_batched(query_texts, args.mpi_batch))
     shard_ranks = list(range(1, topo.shard_count + 1))
-    dim = args.dim
 
-    enc_q: "queue.Queue[tuple | None]" = queue.Queue(maxsize=args.encode_queue_depth)
-    res_q: "queue.Queue[tuple | None]" = queue.Queue(maxsize=args.result_queue_depth)
+    enc_q: queue.Queue[tuple | None] = queue.Queue(maxsize=args.encode_queue_depth)
+    res_q: queue.Queue[tuple | None] = queue.Queue(maxsize=args.result_queue_depth)
 
     recalls: list[float] = []
     latencies: list[float] = []
@@ -348,9 +350,9 @@ def _run_mpi_coordinator(
             item = res_q.get()
             if item is None:
                 return
-            bid, texts, q_vecs, shard_cands_per_query, t_enc, t_gather = item
-            for qi, (q_text, qv, cand_lists) in enumerate(
-                zip(texts, q_vecs, shard_cands_per_query)
+            bid, texts, q_vecs, shard_cands_per_query, t_enc, t_fanout, t_gather = item
+            for q_text, qv, cand_lists in zip(
+                texts, q_vecs, shard_cands_per_query, strict=True
             ):
                 with Timer() as tm:
                     merged = parallel_merge_topk(cand_lists, args.k, args.merge_threads)
@@ -368,6 +370,11 @@ def _run_mpi_coordinator(
                 nq = len(texts)
                 st = StageTimes(
                     encode_s=t_enc / nq,
+                    # Broadcast and gather are per-batch collectives; amortise
+                    # both over the batch so a StageTimes is per-query and the
+                    # stages remain summable. Omitting fanout_s understates
+                    # sequential_sum_s, and with it overlap_savings.
+                    fanout_s=t_fanout / nq,
                     gather_s=t_gather / nq,
                     merge_s=tm.dt,
                     rerank_s=tr.dt,
@@ -427,7 +434,7 @@ def _run_mpi_coordinator(
             shard_cands_per_query.append(per_shard)
 
         # Push to merger (non-blocking; merger runs concurrently with next gather)
-        res_q.put((bid, batch_texts, q_vecs, shard_cands_per_query, t_enc, t_gather))
+        res_q.put((bid, batch_texts, q_vecs, shard_cands_per_query, t_enc, t_fanout, t_gather))
         batch_id += 1
 
     res_q.put(None)
@@ -574,8 +581,8 @@ def main() -> None:
             all_ids_l.append(ids)
             all_vecs_l.append(vecs)
             texts = [
-                json.loads(l)["text"]
-                for l in (shard_dir / "meta.jsonl").read_text().splitlines()
+                json.loads(line)["text"]
+                for line in (shard_dir / "meta.jsonl").read_text().splitlines()
             ]
             all_texts.extend(texts)
 

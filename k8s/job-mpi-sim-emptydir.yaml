@@ -1,5 +1,8 @@
 # Same as job-mpi-sim.yaml but uses only emptyDir (no PVC / storage class required).
-# Good for kind/minikube smoke tests; data is lost when the pod finishes.
+# Good for kind/minikube smoke tests; data is lost when the pod finishes — so this
+# variant defaults to BEIR_DATASET=scifact (~5k docs, no caching penalty since
+# nothing persists anyway) rather than job-mpi-sim.yaml's trec-covid default,
+# which only makes sense with a PVC to amortize the one-time download/embed cost.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -24,17 +27,24 @@ spec:
               value: /scratch/hf
             - name: SHARDS
               value: "4"
-            - name: TOY_N
-              value: "3000"
+            - name: BEIR_DATASET
+              value: "scifact"   # or trec-covid (real N>=100k target, no caching here)
+            - name: BEIR_MAX_DOCS
+              value: ""          # optional cap, e.g. "50000"
           command: ["/bin/bash", "-lc"]
           args:
             - |
               set -euo pipefail
               mkdir -p /scratch/hf /work/data /work/indexes
-              export DATA_DIR=/work/data INDEX_ROOT=/work/indexes/toy/s${SHARDS}
-              python scripts/make_toy_dataset.py --out /work/data/toy.jsonl --n "${TOY_N}"
+              CORPUS_JSONL="/work/data/${BEIR_DATASET}.jsonl"
+              INGEST_ARGS=(--dataset "${BEIR_DATASET}" --out "${CORPUS_JSONL}" --raw-dir /work/data/beir_raw)
+              if [[ -n "${BEIR_MAX_DOCS}" ]]; then
+                INGEST_ARGS+=(--max-docs "${BEIR_MAX_DOCS}")
+              fi
+              python scripts/ingest_beir.py "${INGEST_ARGS[@]}"
+              export DATA_DIR=/work/data INDEX_ROOT="/work/indexes/${BEIR_DATASET}/s${SHARDS}"
               python scripts/build_index.py \
-                --input-jsonl /work/data/toy.jsonl \
+                --input-jsonl "${CORPUS_JSONL}" \
                 --out "${INDEX_ROOT}" \
                 --shards "${SHARDS}" \
                 --index-kind flat

@@ -38,7 +38,7 @@ class StageTimes:
             + self.rerank_s
         )
 
-    def __add__(self, other: "StageTimes") -> "StageTimes":
+    def __add__(self, other: StageTimes) -> StageTimes:
         return StageTimes(
             encode_s=self.encode_s + other.encode_s,
             fanout_s=self.fanout_s + other.fanout_s,
@@ -89,7 +89,12 @@ class PipelineStats:
             "qps": self.query_count / max(self.wall_s, 1e-9),
             # per-query averages (ms)
             "encode_ms_avg": self.totals.encode_s / q * 1000,
+            # fanout/gather are the MPI collectives. They contribute to
+            # sequential_sum_s, so reporting them keeps the printed stage
+            # breakdown reconcilable with the overlap arithmetic.
+            "fanout_ms_avg": self.totals.fanout_s / q * 1000,
             "search_ms_avg": self.totals.search_s / q * 1000,
+            "gather_ms_avg": self.totals.gather_s / q * 1000,
             "merge_ms_avg": self.totals.merge_s / q * 1000,
             "rerank_ms_avg": self.totals.rerank_s / q * 1000,
             # pipeline accounting
@@ -113,7 +118,9 @@ class PipelineStats:
         print(
             f"{tag}  stage_avg:"
             f"  encode={r['encode_ms_avg']:.2f}ms"
+            f"  fanout={r['fanout_ms_avg']:.2f}ms"
             f"  search={r['search_ms_avg']:.2f}ms"
+            f"  gather={r['gather_ms_avg']:.2f}ms"
             f"  merge={r['merge_ms_avg']:.2f}ms"
             f"  rerank={r['rerank_ms_avg']:.2f}ms"
         )
@@ -126,7 +133,7 @@ class Timer:
         self._t0 = 0.0
         self.dt = 0.0
 
-    def __enter__(self) -> "Timer":
+    def __enter__(self) -> Timer:
         self._t0 = time.perf_counter()
         return self
 

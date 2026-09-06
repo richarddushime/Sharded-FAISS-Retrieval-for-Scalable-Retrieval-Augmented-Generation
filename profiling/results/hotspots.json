@@ -1,0 +1,453 @@
+{
+  "_provenance": {
+    "produced_by": "profiling/scripts/profile_pipeline.py then summarize_profile.py",
+    "profiler": "cProfile (deterministic); gprof is inapplicable \u2014 see profiling/README.md",
+    "note": "Startup, library import and Hugging Face network I/O are excluded from these profiles; profile_pipeline.py warms the model and pins offline mode before enabling the profiler."
+  },
+  "configurations": {
+    "S=1": {
+      "total_self_time_s": 1.9236,
+      "by_stage_pct": {
+        "Stage 1 (encode)": 71.77,
+        "Stage 4 (BM25 rerank)": 19.12,
+        "other": 4.52,
+        "Stage 2 (FAISS search)": 2.91,
+        "I/O and setup": 1.65,
+        "Evaluation only": 0.03
+      },
+      "top_functions": [
+        {
+          "function": "<method 'cpu' of 'torch._C.TensorBase' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.974,
+          "self_pct": 50.63,
+          "cumulative_s": 0.974,
+          "calls": 4
+        },
+        {
+          "function": "_score_doc",
+          "location": "bm25.py:75",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.1413,
+          "self_pct": 7.35,
+          "cumulative_s": 0.26,
+          "calls": 2000
+        },
+        {
+          "function": "build",
+          "location": "bm25.py:42",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.1111,
+          "self_pct": 5.77,
+          "cumulative_s": 0.2217,
+          "calls": 1
+        },
+        {
+          "function": "<method 'findall' of 're.Pattern' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.1014,
+          "self_pct": 5.27,
+          "cumulative_s": 0.1014,
+          "calls": 5385
+        },
+        {
+          "function": "<method 'get' of 'dict' objects>",
+          "location": "built-in",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.0614,
+          "self_pct": 3.19,
+          "cumulative_s": 0.0614,
+          "calls": 901307
+        },
+        {
+          "function": "<method 'to' of 'torch._C.TensorBase' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0597,
+          "self_pct": 3.11,
+          "cumulative_s": 0.0596,
+          "calls": 442
+        },
+        {
+          "function": "<method 'encode_batch' of 'tokenizers.Tokenizer' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0596,
+          "self_pct": 3.1,
+          "cumulative_s": 0.0596,
+          "calls": 4
+        },
+        {
+          "function": "<built-in method builtins.max>",
+          "location": "built-in",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.0403,
+          "self_pct": 2.1,
+          "cumulative_s": 0.0403,
+          "calls": 894816
+        },
+        {
+          "function": "bench_sharded_standalone",
+          "location": "run_bench.py:62",
+          "stage": "other",
+          "self_s": 0.0295,
+          "self_pct": 1.53,
+          "cumulative_s": 1.9241,
+          "calls": 1
+        },
+        {
+          "function": "<built-in method faiss._swigfaiss.IndexIDMap_search>",
+          "location": "built-in",
+          "stage": "Stage 2 (FAISS search)",
+          "self_s": 0.0291,
+          "self_pct": 1.51,
+          "cumulative_s": 0.0291,
+          "calls": 400
+        },
+        {
+          "function": "<built-in method torch._C._nn.scaled_dot_product_attention>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0187,
+          "self_pct": 0.97,
+          "cumulative_s": 0.0187,
+          "calls": 24
+        },
+        {
+          "function": "flatten",
+          "location": "tokenization_utils_base.py:82",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0185,
+          "self_pct": 0.96,
+          "cumulative_s": 0.0335,
+          "calls": 612
+        },
+        {
+          "function": "raw_decode",
+          "location": "decoder.py:351",
+          "stage": "I/O and setup",
+          "self_s": 0.0163,
+          "self_pct": 0.85,
+          "cumulative_s": 0.0163,
+          "calls": 5396
+        },
+        {
+          "function": "<built-in method _collections._count_elements>",
+          "location": "built-in",
+          "stage": "other",
+          "self_s": 0.0157,
+          "self_pct": 0.82,
+          "cumulative_s": 0.0157,
+          "calls": 2000
+        },
+        {
+          "function": "_text_length",
+          "location": "SentenceTransformer.py:2054",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.014,
+          "self_pct": 0.73,
+          "cumulative_s": 0.0247,
+          "calls": 200
+        }
+      ]
+    },
+    "S=2": {
+      "total_self_time_s": 1.879,
+      "by_stage_pct": {
+        "Stage 1 (encode)": 71.56,
+        "Stage 4 (BM25 rerank)": 20.61,
+        "other": 3.21,
+        "Stage 2 (FAISS search)": 3.0,
+        "I/O and setup": 1.58,
+        "Evaluation only": 0.03
+      },
+      "top_functions": [
+        {
+          "function": "<method 'cpu' of 'torch._C.TensorBase' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.9434,
+          "self_pct": 50.21,
+          "cumulative_s": 0.9434,
+          "calls": 4
+        },
+        {
+          "function": "_score_doc",
+          "location": "bm25.py:75",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.1533,
+          "self_pct": 8.16,
+          "cumulative_s": 0.2805,
+          "calls": 2000
+        },
+        {
+          "function": "build",
+          "location": "bm25.py:42",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.1096,
+          "self_pct": 5.83,
+          "cumulative_s": 0.2192,
+          "calls": 1
+        },
+        {
+          "function": "<method 'findall' of 're.Pattern' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.1005,
+          "self_pct": 5.35,
+          "cumulative_s": 0.1005,
+          "calls": 5385
+        },
+        {
+          "function": "<method 'get' of 'dict' objects>",
+          "location": "built-in",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.0663,
+          "self_pct": 3.53,
+          "cumulative_s": 0.0663,
+          "calls": 979169
+        },
+        {
+          "function": "<method 'encode_batch' of 'tokenizers.Tokenizer' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.064,
+          "self_pct": 3.4,
+          "cumulative_s": 0.064,
+          "calls": 4
+        },
+        {
+          "function": "<method 'to' of 'torch._C.TensorBase' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0499,
+          "self_pct": 2.66,
+          "cumulative_s": 0.0498,
+          "calls": 444
+        },
+        {
+          "function": "<built-in method builtins.max>",
+          "location": "built-in",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.0441,
+          "self_pct": 2.34,
+          "cumulative_s": 0.0441,
+          "calls": 972676
+        },
+        {
+          "function": "<built-in method faiss._swigfaiss.IndexIDMap_search>",
+          "location": "built-in",
+          "stage": "Stage 2 (FAISS search)",
+          "self_s": 0.0317,
+          "self_pct": 1.69,
+          "cumulative_s": 0.0317,
+          "calls": 600
+        },
+        {
+          "function": "flatten",
+          "location": "tokenization_utils_base.py:82",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0185,
+          "self_pct": 0.98,
+          "cumulative_s": 0.0335,
+          "calls": 612
+        },
+        {
+          "function": "<built-in method torch._C._nn.scaled_dot_product_attention>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0173,
+          "self_pct": 0.92,
+          "cumulative_s": 0.0173,
+          "calls": 24
+        },
+        {
+          "function": "raw_decode",
+          "location": "decoder.py:351",
+          "stage": "I/O and setup",
+          "self_s": 0.0162,
+          "self_pct": 0.86,
+          "cumulative_s": 0.0162,
+          "calls": 5396
+        },
+        {
+          "function": "<built-in method _collections._count_elements>",
+          "location": "built-in",
+          "stage": "other",
+          "self_s": 0.0155,
+          "self_pct": 0.83,
+          "cumulative_s": 0.0155,
+          "calls": 2000
+        },
+        {
+          "function": "_text_length",
+          "location": "SentenceTransformer.py:2054",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0151,
+          "self_pct": 0.8,
+          "cumulative_s": 0.0266,
+          "calls": 200
+        },
+        {
+          "function": "<built-in method builtins.len>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0124,
+          "self_pct": 0.66,
+          "cumulative_s": 0.0124,
+          "calls": 357262
+        }
+      ]
+    },
+    "S=4": {
+      "total_self_time_s": 1.9001,
+      "by_stage_pct": {
+        "Stage 1 (encode)": 71.41,
+        "Stage 4 (BM25 rerank)": 20.27,
+        "Stage 2 (FAISS search)": 3.85,
+        "other": 2.85,
+        "I/O and setup": 1.59,
+        "Evaluation only": 0.03
+      },
+      "top_functions": [
+        {
+          "function": "<method 'cpu' of 'torch._C.TensorBase' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.9474,
+          "self_pct": 49.86,
+          "cumulative_s": 0.9474,
+          "calls": 4
+        },
+        {
+          "function": "_score_doc",
+          "location": "bm25.py:75",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.1531,
+          "self_pct": 8.06,
+          "cumulative_s": 0.2752,
+          "calls": 2000
+        },
+        {
+          "function": "build",
+          "location": "bm25.py:42",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.1127,
+          "self_pct": 5.93,
+          "cumulative_s": 0.2229,
+          "calls": 1
+        },
+        {
+          "function": "<method 'findall' of 're.Pattern' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.101,
+          "self_pct": 5.32,
+          "cumulative_s": 0.101,
+          "calls": 5385
+        },
+        {
+          "function": "<method 'get' of 'dict' objects>",
+          "location": "built-in",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.0632,
+          "self_pct": 3.33,
+          "cumulative_s": 0.0632,
+          "calls": 941493
+        },
+        {
+          "function": "<method 'encode_batch' of 'tokenizers.Tokenizer' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0618,
+          "self_pct": 3.25,
+          "cumulative_s": 0.0618,
+          "calls": 4
+        },
+        {
+          "function": "<method 'to' of 'torch._C.TensorBase' objects>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0547,
+          "self_pct": 2.88,
+          "cumulative_s": 0.0546,
+          "calls": 444
+        },
+        {
+          "function": "<built-in method builtins.max>",
+          "location": "built-in",
+          "stage": "Stage 4 (BM25 rerank)",
+          "self_s": 0.0421,
+          "self_pct": 2.21,
+          "cumulative_s": 0.0421,
+          "calls": 934996
+        },
+        {
+          "function": "<built-in method faiss._swigfaiss.IndexIDMap_search>",
+          "location": "built-in",
+          "stage": "Stage 2 (FAISS search)",
+          "self_s": 0.0398,
+          "self_pct": 2.09,
+          "cumulative_s": 0.0398,
+          "calls": 1000
+        },
+        {
+          "function": "<built-in method torch._C._nn.scaled_dot_product_attention>",
+          "location": "built-in",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0197,
+          "self_pct": 1.04,
+          "cumulative_s": 0.0197,
+          "calls": 24
+        },
+        {
+          "function": "flatten",
+          "location": "tokenization_utils_base.py:82",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0186,
+          "self_pct": 0.98,
+          "cumulative_s": 0.0338,
+          "calls": 612
+        },
+        {
+          "function": "raw_decode",
+          "location": "decoder.py:351",
+          "stage": "I/O and setup",
+          "self_s": 0.0161,
+          "self_pct": 0.85,
+          "cumulative_s": 0.0161,
+          "calls": 5396
+        },
+        {
+          "function": "<built-in method _collections._count_elements>",
+          "location": "built-in",
+          "stage": "other",
+          "self_s": 0.0155,
+          "self_pct": 0.82,
+          "cumulative_s": 0.0155,
+          "calls": 2000
+        },
+        {
+          "function": "_text_length",
+          "location": "SentenceTransformer.py:2054",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.015,
+          "self_pct": 0.79,
+          "cumulative_s": 0.0262,
+          "calls": 200
+        },
+        {
+          "function": "_ignore_bidirectional_mask_sdpa",
+          "location": "masking_utils.py:304",
+          "stage": "Stage 1 (encode)",
+          "self_s": 0.0129,
+          "self_pct": 0.68,
+          "cumulative_s": 0.0167,
+          "calls": 4
+        }
+      ]
+    }
+  }
+}

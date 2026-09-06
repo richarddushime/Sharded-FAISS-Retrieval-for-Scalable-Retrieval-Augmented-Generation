@@ -68,6 +68,8 @@ def main() -> None:
 
     times = []
     recalls = []
+    eval_overhead_s = 0.0  # exact gold-index search for recall@k; not part of the
+                            # production search path, excluded from QPS below
     with Timer() as t_qembed:
         q_vecs = enc.encode_texts(queries, batch_size=args.batch_size)
     print(f"Encoded queries: n={len(queries)} in {t_qembed.dt:.3f}s")
@@ -77,10 +79,12 @@ def main() -> None:
         qv = q_vecs[qi]
         with Timer() as t1:
             got = search_topk(index, qv, args.m).ids
-        gold_ids = search_topk(gold, qv, args.k).ids
-        recalls.append(recall_at_k(gold_ids, got, args.k))
+        with Timer() as tev:
+            gold_ids = search_topk(gold, qv, args.k).ids
+            recalls.append(recall_at_k(gold_ids, got, args.k))
+        eval_overhead_s += tev.dt
         times.append(t1.dt)
-    dt = time.perf_counter() - t0
+    dt = max(0.0, (time.perf_counter() - t0) - eval_overhead_s)
 
     times_np = np.array(times)
     print(
@@ -91,6 +95,7 @@ def main() -> None:
         f"p95_ms={float(np.percentile(times_np, 95))*1000:.2f}",
         f"p99_ms={float(np.percentile(times_np, 99))*1000:.2f}",
         f"QPS={len(queries)/dt:.1f}",
+        f"eval_overhead_ms={eval_overhead_s*1000:.1f}",
     )
 
 

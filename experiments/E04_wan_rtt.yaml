@@ -1,0 +1,33 @@
+id: E04
+title: Network RTT sensitivity (recovering beta)
+claim: >-
+  The RTT term beta in QPS ~= S / (alpha*log S + beta*RTT + gamma) becomes
+  identifiable once results span more than one network condition, quantifying
+  how far shards can be spread before collectives dominate.
+tier: full
+paper_ref: "Section VI-C"
+depends_on: [E02]
+requires: "Linux with root (tc/netem); not reproducible on macOS or in CI"
+
+steps:
+  - name: baseline, no added latency
+    run: python scripts/run_bench.py --index-base indexes --dataset scifact --shards-list 1,2,4 --rtt-ms 0   --out results/raw/wan_rtt.jsonl
+  - name: 50 ms RTT
+    run: |
+      sudo bash scripts/wan_emulation.sh apply eth0 50ms
+      python scripts/run_bench.py --index-base indexes --dataset scifact --shards-list 1,2,4 --rtt-ms 50  --out results/raw/wan_rtt.jsonl
+      sudo bash scripts/wan_emulation.sh clear eth0
+  - name: 100 ms RTT
+    run: |
+      sudo bash scripts/wan_emulation.sh apply eth0 100ms
+      python scripts/run_bench.py --index-base indexes --dataset scifact --shards-list 1,2,4 --rtt-ms 100 --out results/raw/wan_rtt.jsonl
+      sudo bash scripts/wan_emulation.sh clear eth0
+
+outputs:
+  - results/raw/wan_rtt.jsonl
+  - results/processed/wan_rtt.fit.json
+
+expect: "fitted beta > 0 once all three RTT conditions are present"
+notes: >-
+  --rtt-ms only labels the run; it does not itself shape traffic. The label must
+  match what wan_emulation.sh actually applied, or the fit is meaningless.

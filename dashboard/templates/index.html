@@ -1,0 +1,340 @@
+<title>Sharded FAISS — Observability &amp; Control Plane</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-1:      #fcfcfb;
+    --surface-page:   #f9f9f7;
+    --text-primary:   #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted:     #898781;
+    --grid:           #e1e0d9;
+    --baseline:       #c3c2b7;
+    --border:         rgba(11,11,11,0.10);
+    --good:           #006300;
+    --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a;
+    --series-4: #eda100; --series-5: #e87ba4; --series-6: #008300;
+    --series-7: #4a3aa7; --series-8: #e34948;
+    --status-good:     #0ca30c;   /* fixed across light/dark per palette.md */
+    --status-critical: #d03b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --surface-1: #1a1a19; --surface-page: #0d0d0d;
+      --text-primary: #ffffff; --text-secondary: #c3c2b7; --text-muted: #898781;
+      --grid: #2c2c2a; --baseline: #383835; --border: rgba(255,255,255,0.10);
+      --good: #0ca30c;
+      --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+      --series-4: #c98500; --series-5: #d55181; --series-6: #008300;
+      --series-7: #9085e9; --series-8: #e66767;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --surface-1: #1a1a19; --surface-page: #0d0d0d;
+    --text-primary: #ffffff; --text-secondary: #c3c2b7; --text-muted: #898781;
+    --grid: #2c2c2a; --baseline: #383835; --border: rgba(255,255,255,0.10);
+    --good: #0ca30c;
+    --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+    --series-4: #c98500; --series-5: #d55181; --series-6: #008300;
+    --series-7: #9085e9; --series-8: #e66767;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--surface-page);
+    color: var(--text-primary);
+  }
+  .app { max-width: 1320px; margin: 0 auto; padding: 20px 20px 60px; }
+
+  header.top {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap; margin-bottom: 18px;
+  }
+  header.top h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  header.top p.sub { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--text-secondary); background: var(--surface-1);
+  }
+  .badge .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--series-3); }
+  .badge.sim .dot { background: var(--series-4); }
+  .theme-toggle {
+    font-size: 12px; border: 1px solid var(--border); background: var(--surface-1);
+    color: var(--text-secondary); border-radius: 8px; padding: 5px 10px; cursor: pointer;
+  }
+  .header-actions { display: flex; align-items: center; gap: 8px; }
+
+  .about {
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px; margin-bottom: 14px; font-size: 12px; color: var(--text-secondary);
+  }
+  .about summary {
+    cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-primary);
+    list-style: none; display: flex; align-items: center; gap: 6px;
+  }
+  .about summary::-webkit-details-marker { display: none; }
+  .about summary::before { content: "▸"; font-size: 10px; color: var(--text-muted); transition: transform 0.15s; }
+  .about[open] summary::before { transform: rotate(90deg); }
+  .about .body { margin-top: 10px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .about .body h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--text-muted); margin: 0 0 4px; }
+  .about .body p { margin: 0; line-height: 1.45; }
+  .about .body ul { margin: 0; padding-left: 16px; line-height: 1.5; }
+  .about .body code { font-size: 11px; }
+
+  .corpus-banner {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-size: 12px; color: var(--text-secondary); margin-bottom: 14px;
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 14px;
+  }
+  .corpus-banner strong { color: var(--text-primary); }
+  .corpus-banner .sep { color: var(--text-muted); }
+  .corpus-banner .beir-badge {
+    font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em;
+    padding: 2px 6px; border-radius: 4px; background: var(--series-3); color: #fff;
+  }
+
+  .kpi-row {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 18px;
+  }
+  .stat-tile {
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .stat-tile .label { font-size: 12px; color: var(--text-secondary); }
+  .stat-tile .value { font-size: 26px; font-weight: 650; margin-top: 4px; }
+  .stat-tile .value .unit { font-size: 13px; color: var(--text-secondary); font-weight: 500; margin-left: 3px; }
+  .stat-tile .target { font-size: 10px; color: var(--text-muted); margin-top: 2px; min-height: 13px; }
+  .stat-tile .target.status-good { color: var(--status-good); }
+  .stat-tile .target.status-critical { color: var(--status-critical); }
+  .stat-tile svg.spark { display: block; margin-top: 6px; }
+
+  .layout { display: grid; grid-template-columns: 1fr 300px; gap: 16px; align-items: start; }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .charts .full { grid-column: 1 / -1; }
+
+  figure.chart-card {
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px 16px; margin: 0;
+  }
+  figure.chart-card .chart-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 4px;
+  }
+  figure.chart-card figcaption { font-size: 13px; font-weight: 600; }
+  figure.chart-card .chart-note { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+  figure.chart-card .chart-desc { font-size: 11px; color: var(--text-muted); margin: 0 0 6px; line-height: 1.4; }
+  figure.chart-card .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11px; color: var(--text-secondary); margin-top: 6px; }
+  figure.chart-card .legend .key { display: inline-flex; align-items: center; gap: 5px; }
+  figure.chart-card .legend .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  figure.chart-card details { margin-top: 6px; }
+  figure.chart-card summary { font-size: 11px; color: var(--text-muted); cursor: pointer; }
+  figure.chart-card table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
+  figure.chart-card table caption { display: none; }
+  figure.chart-card td, figure.chart-card th {
+    padding: 3px 6px; text-align: right; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums;
+  }
+  figure.chart-card th:first-child, figure.chart-card td:first-child { text-align: left; }
+
+  .tooltip {
+    position: absolute; pointer-events: none; background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px;
+    font-size: 11px; color: var(--text-primary); box-shadow: 0 4px 14px rgba(0,0,0,0.12);
+    display: none; z-index: 20; white-space: nowrap;
+  }
+  .tooltip .row { display: flex; gap: 8px; justify-content: space-between; }
+  .tooltip .muted { color: var(--text-muted); }
+
+  aside.control-plane {
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px;
+    padding: 16px; position: sticky; top: 16px;
+  }
+  aside.control-plane h2 { font-size: 14px; margin: 0 0 4px; }
+  aside.control-plane p.desc { font-size: 11px; color: var(--text-muted); margin: 0 0 14px; }
+  .field { margin-bottom: 14px; }
+  .field label { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-secondary); margin-bottom: 4px; }
+  .field label .val { color: var(--text-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .field input[type="range"] { width: 100%; accent-color: var(--series-1); }
+  .field input[type="number"] { width: 100%; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface-page); color: var(--text-primary); font-size: 12px; }
+  .field .hint { font-size: 10px; color: var(--text-muted); margin-top: 3px; line-height: 1.35; }
+  .shard-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+  .shard-toggle {
+    font-size: 11px; padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--surface-page); color: var(--text-secondary); cursor: pointer; font-variant-numeric: tabular-nums;
+  }
+  .shard-toggle.active { background: var(--series-1); border-color: var(--series-1); color: #fff; }
+  .apply-btn {
+    width: 100%; padding: 9px; border-radius: 8px; border: none; background: var(--series-1);
+    color: #fff; font-weight: 600; font-size: 13px; cursor: pointer; margin-top: 4px;
+  }
+  .apply-btn:active { opacity: 0.85; }
+  .control-status { font-size: 11px; color: var(--text-muted); margin-top: 8px; min-height: 14px; }
+
+  footer.note {
+    margin-top: 20px; font-size: 11px; color: var(--text-muted); border-top: 1px solid var(--grid); padding-top: 10px;
+  }
+
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: 1fr; }
+    .charts { grid-template-columns: 1fr; }
+    .kpi-row { grid-template-columns: repeat(2, 1fr); }
+    .about .body { grid-template-columns: 1fr 1fr; }
+    aside.control-plane { position: static; }
+  }
+  @media (max-width: 620px) {
+    .about .body { grid-template-columns: 1fr; }
+  }
+</style>
+
+<div class="viz-root app">
+  <header class="top">
+    <div>
+      <h1>Sharded FAISS Retrieval — Observability &amp; Control Plane</h1>
+      <p class="sub">4-stage task-parallel pipeline · MPI shard fan-out · BM25 rerank</p>
+    </div>
+    <div class="header-actions">
+      <span class="badge sim" id="live-badge"><span class="dot"></span>connecting…</span>
+      <button class="theme-toggle" id="theme-toggle" type="button">Theme: system</button>
+    </div>
+  </header>
+
+  <details class="about" open>
+    <summary>What am I looking at?</summary>
+    <div class="body">
+      <div>
+        <h3>The system</h3>
+        <p>A corpus is split into <em>S</em> shards, each with its own local FAISS index. A query fans out to every shard over MPI (data parallelism — the same ANN search on disjoint partitions), and the results merge into a global top-<em>k</em>.</p>
+      </div>
+      <div>
+        <h3>4-stage pipeline</h3>
+        <ul>
+          <li><strong>Encode</strong> — transformer forward pass</li>
+          <li><strong>Search</strong> — IVF/HNSW traversal (FAISS, OpenMP)</li>
+          <li><strong>Merge</strong> — heap sort over candidates</li>
+          <li><strong>Rerank</strong> — BM25 TF×IDF (lexical, not ANN)</li>
+        </ul>
+        <p>Four algorithmically distinct stages pipelined across query batches = task parallelism, layered on top of the data-parallel shard search.</p>
+      </div>
+      <div>
+        <h3>Real vs. simulated</h3>
+        <p>"QPS vs shard count" and "Memory footprint" below read straight from <code>results/*.jsonl</code> and <code>indexes/</code> on disk. Everything else (the live-updating charts and KPIs) is a labelled simulation — this project has no standing service to poll for genuine per-second telemetry, so the simulator seeds a baseline from your real results and moves it in response to the control panel on the right.</p>
+      </div>
+      <div>
+        <h3>Control plane</h3>
+        <p>The sliders map to real config fields (<code>IndexConfig.nprobe</code>, <code>QueryConfig.local_top_m</code>, <code>PipelineConfig.timeout_s</code>). Applying them updates the simulated stream's causal model live, and persists to <code>dashboard/control_state.json</code> — but doesn't reconfigure a live FAISS cluster, since none is running continuously.</p>
+      </div>
+    </div>
+  </details>
+
+  <div class="corpus-banner" id="corpus-banner">Checking active corpus…</div>
+
+  <section class="kpi-row" id="kpi-row" aria-label="Key metrics">
+    <div class="stat-tile"><div class="label">Throughput (QPS)</div>
+      <div class="value" id="kpi-qps">—</div>
+      <div class="target" id="target-qps"></div>
+      <svg class="spark" id="spark-qps" width="100%" height="28"></svg></div>
+    <div class="stat-tile"><div class="label">p99 latency</div>
+      <div class="value" id="kpi-p99">—<span class="unit">ms</span></div>
+      <div class="target" id="target-p99"></div>
+      <svg class="spark" id="spark-p99" width="100%" height="28"></svg></div>
+    <div class="stat-tile"><div class="label">Recall@10</div>
+      <div class="value" id="kpi-recall">—</div>
+      <div class="target" id="target-recall"></div>
+      <svg class="spark" id="spark-recall" width="100%" height="28"></svg></div>
+    <div class="stat-tile"><div class="label">Cost / query</div>
+      <div class="value" id="kpi-cost">—</div>
+      <div class="target" id="target-cost">no fixed target — depends on your cost/node-hour input</div>
+      <svg class="spark" id="spark-cost" width="100%" height="28"></svg></div>
+  </section>
+
+  <div class="layout">
+    <div class="charts">
+      <figure class="chart-card">
+        <div class="chart-head"><figcaption>QPS over time</figcaption><span class="chart-note">simulated</span></div>
+        <p class="chart-desc">Throughput under the current control-plane state. Watch it move when you narrow the shard probe set or apply a tight straggler timeout — fewer shards to wait on raises QPS at a recall cost.</p>
+        <svg id="chart-qps-time" width="100%" height="150"></svg>
+      </figure>
+
+      <figure class="chart-card">
+        <div class="chart-head"><figcaption>p99 latency over time</figcaption><span class="chart-note">simulated</span></div>
+        <p class="chart-desc">Tail latency — the number the proposal's straggler-handling and timeout-aware merging exist to bound (target: ≤50ms, LAN).</p>
+        <svg id="chart-p99-time" width="100%" height="150"></svg>
+      </figure>
+
+      <figure class="chart-card">
+        <div class="chart-head"><figcaption>Recall@10 vs Recall@100</figcaption><span class="chart-note">recall@100 illustrative — not computed by run_bench.py</span></div>
+        <p class="chart-desc">The core recall/latency trade-off: raising nprobe or local top-M should raise recall at a search/merge cost; shrinking the shard probe set or the straggler timeout should lower it.</p>
+        <svg id="chart-recall-time" width="100%" height="150"></svg>
+        <div class="legend">
+          <span class="key"><span class="swatch" style="background:var(--series-1)"></span>Recall@10</span>
+          <span class="key"><span class="swatch" style="background:var(--series-2)"></span>Recall@100</span>
+        </div>
+      </figure>
+
+      <figure class="chart-card">
+        <div class="chart-head"><figcaption>Latency breakdown (current)</figcaption><span class="chart-note">simulated, ms/query</span></div>
+        <p class="chart-desc">Where time goes across the 4 algorithmically-distinct stages (a neural-net pass, a graph/IVF traversal, a heap sort, and TF×IDF scoring) — the task-parallelism story the pipeline overlaps across query batches.</p>
+        <svg id="chart-latency-stack" width="100%" height="90"></svg>
+        <div class="legend" id="legend-latency"></div>
+      </figure>
+
+      <figure class="chart-card">
+        <div class="chart-head"><figcaption>QPS vs shard count</figcaption><span class="chart-note" id="qps-shards-note">real — results/*.jsonl</span></div>
+        <p class="chart-desc">Real measured throughput by shard count <em>S</em> — the data-parallelism scaling claim itself: does adding shards actually raise throughput on this corpus, or does per-query MPI fan-out overhead cancel it out?</p>
+        <svg id="chart-qps-shards" width="100%" height="150"></svg>
+      </figure>
+
+      <figure class="chart-card">
+        <div class="chart-head"><figcaption>Memory footprint per node</figcaption><span class="chart-note" id="mem-note">real — on-disk index size</span></div>
+        <p class="chart-desc">Real on-disk size (FAISS index + vectors) of one shard, by shard count — smaller per-node footprint is the practical payoff of sharding, independent of the QPS/recall trade-offs above.</p>
+        <svg id="chart-mem-shards" width="100%" height="150"></svg>
+      </figure>
+    </div>
+
+    <aside class="control-plane" aria-label="Control plane">
+      <h2>Control plane</h2>
+      <p class="desc">Pushes to <code>PipelineConfig</code>/<code>IndexConfig</code>-shaped state. Drives the simulated live stream below.</p>
+
+      <div class="field">
+        <label>nprobe <span class="val" id="val-nprobe">16</span></label>
+        <input type="range" id="in-nprobe" min="1" max="256" value="16" />
+        <div class="hint">IVF clusters probed per shard search. Higher → more of the index checked → better recall, more search time.</div>
+      </div>
+      <div class="field">
+        <label>Local top-M <span class="val" id="val-m">50</span></label>
+        <input type="range" id="in-m" min="5" max="300" value="50" />
+        <div class="hint">Candidates each shard returns before the global merge. Higher → more likely the true top-k survives, more merge/network work.</div>
+      </div>
+      <div class="field">
+        <label>Shard probe set (𝒫)</label>
+        <div class="shard-grid" id="shard-grid"></div>
+        <div class="hint">Which shards this query fans out to. Excluding shards is cheaper and faster, but skips whatever documents live only on them.</div>
+      </div>
+      <div class="field">
+        <label>Straggler timeout <span class="val" id="val-timeout">0.00s (wait-all)</span></label>
+        <input type="range" id="in-timeout" min="0" max="200" value="0" />
+        <div class="hint">0 = wait for every shard. &gt;0 = give up on stragglers past this deadline — bounds p99 at the cost of recall on the rounds that hit it.</div>
+      </div>
+      <div class="field">
+        <label>Cost per node-hour</label>
+        <input type="number" id="in-cost" min="0" step="0.01" value="0.08" />
+        <div class="hint">Assumption behind the "Cost / query" KPI above: (cost/node-hour × active shards) ÷ 3600 ÷ QPS.</div>
+      </div>
+
+      <button class="apply-btn" id="apply-btn" type="button">Apply</button>
+      <div class="control-status" id="control-status"></div>
+    </aside>
+  </div>
+
+  <footer class="note">
+    Full methodology and target thresholds: <code>docs/proposal_accepted.tex</code>. Fixes and known limitations behind these numbers: <code>docs/implementation.md</code>. See "What am I looking at?" above for what's real vs. simulated on this page.
+  </footer>
+</div>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script src="/static/dashboard.js"></script>

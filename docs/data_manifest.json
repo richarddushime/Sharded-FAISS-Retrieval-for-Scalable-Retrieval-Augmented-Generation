@@ -1,0 +1,57 @@
+{
+  "_comment": "Provenance for the corpora under data/. The bytes are not committed (large, and fully reconstructible); these checksums are, so a reviewer can confirm they rebuilt the same inputs. Verify with: python scripts/verify_data.py",
+  "source": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip",
+  "source_note": "The standard public BEIR mirror — the same host the official `beir` package's util.download_and_unzip() uses.",
+  "recorded": "2026-09-03",
+  "datasets": {
+    "scifact": {
+      "produced_by": "python scripts/ingest_beir.py --dataset scifact --out data/scifact.jsonl",
+      "deterministic": true,
+      "files": {
+        "data/scifact.jsonl": {
+          "role": "corpus",
+          "lines": 5183,
+          "bytes": 7907580,
+          "sha256": "1c6da241b43424c27baba2aa69050315fa7031c33c75cd438e41cbaf7f75e177"
+        },
+        "data/scifact_queries.jsonl": {
+          "role": "queries",
+          "lines": 300,
+          "bytes": 34203,
+          "sha256": "127757339abcae434a736b49c1ae1a4fa5f1d68f7ee13d71dc801d3c00bfea7b"
+        },
+        "data/scifact_qrels_test.tsv": {
+          "role": "relevance judgments",
+          "lines": 340,
+          "bytes": 3551,
+          "sha256": "be28607607e4f3cde5919a1c3c60c340fd2835327b676c6d48438aa499c52fd3"
+        }
+      }
+    },
+    "trec-covid-50k": {
+      "produced_by": "python scripts/ingest_beir.py --dataset trec-covid --out data/trec_covid.jsonl --max-docs 50000 --shuffle --seed 123",
+      "deterministic": true,
+      "determinism_note": "The --shuffle sample is seeded (random.Random(seed)), so the same seed over the same BEIR release reproduces these bytes exactly. An uncapped run (~171k docs) produces a different, larger file not recorded here.",
+      "files": {
+        "data/trec_covid.jsonl": {
+          "role": "corpus",
+          "lines": 50000,
+          "bytes": 56368877,
+          "sha256": "4cc8639d82bb39758c428e00155e24725655b48c56051853b5b0e5851358bfe7"
+        },
+        "data/trec_covid_queries.jsonl": {
+          "role": "queries",
+          "lines": 50,
+          "bytes": 4602,
+          "sha256": "730ea2d184a0f1023a3d25494121b5bbf8fdcdf81cb0b9f0ad0a2a2ac44ff0af"
+        },
+        "data/trec_covid_qrels_test.tsv": {
+          "role": "relevance judgments",
+          "lines": 8495,
+          "bytes": 88008,
+          "sha256": "9c8a72a7c54225c629b669b0d7e42f9283263f2c6a28df421e5a6efbe0854909"
+        }
+      }
+    }
+  }
+}

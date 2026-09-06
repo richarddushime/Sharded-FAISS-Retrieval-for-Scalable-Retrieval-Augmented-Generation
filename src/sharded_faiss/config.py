@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-
 IndexKind = Literal["flat", "ivf_flat", "hnsw_flat", "ivf_pq"]
 
 

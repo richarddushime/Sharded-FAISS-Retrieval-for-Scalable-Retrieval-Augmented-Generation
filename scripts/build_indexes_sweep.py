@@ -10,7 +10,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--input-jsonl", type=Path, required=True)
     ap.add_argument("--index-base", type=Path, default=Path("indexes"))
-    ap.add_argument("--dataset", type=str, default="toy")
+    ap.add_argument("--dataset", type=str, default="scifact")
     ap.add_argument("--shards-list", type=str, default="1,2,4")
     ap.add_argument("--index-kind", type=str, default="flat", choices=["flat", "ivf_flat", "hnsw_flat", "ivf_pq"])
     ap.add_argument("--dim", type=int, default=384)

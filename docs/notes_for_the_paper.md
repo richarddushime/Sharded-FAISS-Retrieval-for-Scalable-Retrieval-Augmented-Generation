@@ -1,0 +1,1 @@
+look at the performance of just os and used as an example or benchmark ? on when to use shards or not 

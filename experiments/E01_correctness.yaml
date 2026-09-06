@@ -1,0 +1,28 @@
+id: E01
+title: Sharding is lossless
+claim: >-
+  Partitioning the corpus across S shards, taking each shard's local top-M and
+  merging yields the same top-k as a single unsharded index, provided the
+  per-shard index is exact and M >= k. Recall loss is therefore attributable to
+  ANN approximation or straggler timeouts, never to the sharding scheme.
+tier: smoke                 # smoke = runs in CI; full = needs a real corpus
+paper_ref: "Section V-A; Table 1 recall column"
+depends_on: []
+
+steps:
+  - name: synthetic exact-equivalence proof
+    run: pytest tests/test_sharded_equivalence.py -q
+    expect: all tests pass (strict equality, S in {1,2,4,8})
+
+  - name: real-corpus check
+    tier: full
+    run: >-
+      python scripts/check_shard_correctness.py
+      --index-root indexes/scifact/s4 --shards 4 --queries 25
+    expect: reported recall@10 == 1.0 against the exhaustive index
+
+outputs: []
+notes: >-
+  The synthetic step is the one that runs on every commit; it needs no model
+  download and finishes in well under a second. The real-corpus step additionally
+  exercises the embedding path and on-disk shard layout.

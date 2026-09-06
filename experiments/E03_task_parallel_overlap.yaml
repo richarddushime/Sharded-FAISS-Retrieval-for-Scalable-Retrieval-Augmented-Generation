@@ -1,0 +1,40 @@
+id: E03
+title: Task-parallel pipeline overlap
+claim: >-
+  Running encode (Stage 1), ANN search (Stage 2), merge (Stage 3) and BM25
+  rerank (Stage 4) concurrently on successive query micro-batches hides
+  T_enc + T_merge + T_rerank behind T_search, giving overlap_savings > 0.
+  Savings grow with corpus size.
+tier: full
+paper_ref: "Section VI-B; Figure 2"
+depends_on: [E02]
+
+steps:
+  - name: standalone pipeline (no MPI)
+    run: >-
+      python scripts/run_bench_mpi.py --index-root indexes/scifact/s4 --shards 4
+      --mpi-batch 16 --merge-threads 4 --use-rerank --omp-threads 4
+    expect: "overlap_savings > 0 ms and pipeline speedup > 1.0x"
+
+  - name: MPI multi-rank (1 coordinator + 4 shards)
+    run: >-
+      mpirun --oversubscribe -np 5 python scripts/run_bench_mpi.py
+      --index-root indexes/scifact/s4 --shards 4 --mpi-batch 16
+      --merge-threads 4 --use-rerank --omp-threads 4
+    expect: "overlap_savings exceeds the standalone figure"
+
+  - name: larger corpus
+    run: >-
+      python scripts/ingest_beir.py --dataset trec-covid
+      --out data/trec_covid.jsonl --max-docs 50000 --shuffle
+    expect: "repeat both runs above against indexes/trec_covid/s4"
+
+outputs:
+  - results/raw/overlap_runs.json
+
+notes: >-
+  overlap_savings = max(0, sequential_sum - wall) is a measurement, not a model:
+  it can only be positive if the encode/merge/rerank threads genuinely ran
+  concurrently. The recall-eval gold search is timed separately and excluded.
+  Currently one run per condition, so no variance is reported — see the caveat
+  recorded in results/raw/overlap_runs.json.

@@ -5,11 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "sharded-faiss-retrieval"
 version = "0.2.0"
-description = "MPI-sharded FAISS retrieval with 4-stage task-parallel pipeline + BM25 reranking for RAG."
+description = "MPI-sharded FAISS retrieval with a 4-stage task-parallel pipeline and BM25 reranking for RAG."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Dushime Mudahera Richard" }]
+keywords = ["mpi", "openmp", "faiss", "retrieval-augmented-generation", "hpc", "beir"]
+classifiers = [
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering",
+]
 dependencies = [
   "numpy>=1.24",
   "faiss-cpu>=1.7.4",
@@ -19,14 +26,25 @@ dependencies = [
   "tqdm>=4.66",
 ]
 
+[project.urls]
+Repository = "https://github.com/richarddushime/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation"
+
 [project.optional-dependencies]
+# Everything needed to run the test suite and reproduce the paper's figures.
 dev = [
   "ruff>=0.3",
   "pytest>=8.0",
+  "matplotlib>=3.7",
+]
+# Observability UI; kept separate so the core artifact does not require Flask.
+dashboard = [
+  "flask>=3.0",
 ]
 
-[project.scripts]
-build-index    = "sharded_faiss.cli:build_index_main"
+# NOTE: no [project.scripts] entry point. A `build-index` console script was
+# previously declared against `sharded_faiss.cli`, a module that does not exist,
+# so every install produced a command that failed on import. The supported
+# interface is the drivers in scripts/ (see README.md).
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -36,4 +54,25 @@ where = ["src"]
 
 [tool.ruff]
 line-length = 100
+target-version = "py310"
 
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+# E501 (line length) is enforced by the formatter, not the linter, so that long
+# measured-value tables and docstring diagrams stay readable.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests import fixtures from conftest by module name after pytest puts tests/
+# on sys.path; that is a deliberate E402/import-order exception.
+"tests/*" = ["E402"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+# tests/ on sys.path lets test modules import conftest helpers directly.
+pythonpath = ["tests", "scripts", "src"]
+addopts = "-ra --strict-markers"
+markers = [
+  "slow: needs a real corpus, an embedding model, or an MPI launch (excluded from CI)",
+]
