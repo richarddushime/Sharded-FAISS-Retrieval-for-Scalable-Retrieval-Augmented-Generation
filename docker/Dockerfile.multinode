@@ -1,0 +1,52 @@
+# Multi-container MPI topology: one rank per container, ranks connected over TCP.
+#
+# Builds on the single-container image, adding only what MPI needs to launch a
+# rank in a *different* container: an SSH server on each peer and a client on the
+# launcher. Open MPI's default launcher (plm rsh) shells into each host listed in
+# the hostfile, so without SSH the ranks cannot span containers at all.
+#
+#   docker build -f docker/Dockerfile   -t sharded-faiss-retrieval:local     .
+#   docker build -f docker/Dockerfile.multinode -t sharded-faiss-retrieval:multinode .
+#
+# IMPORTANT: this is NOT a multi-node deployment. Every container runs on one
+# host, sharing a kernel and memory bandwidth. What changes versus the
+# single-container path is the MPI transport: TCP over the compose network
+# instead of shared memory. See docker/README.multinode.md.
+FROM sharded-faiss-retrieval:local
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        openssh-server openssh-client \
+    && rm -rf /var/lib/apt/lists/*
+
+# Key-based root login between peers. The keypair is generated at build time and
+# is identical in every container, which is what lets any rank reach any other
+# without interactive setup.
+#
+# SECURITY: this image embeds a private key and trusts it. It is intended only
+# for a local, non-published compose network — compose.multinode.yml deliberately
+# publishes no ports, so sshd is reachable only from sibling containers. Do not
+# push this image to a registry and do not run it on a reachable host.
+RUN mkdir -p /var/run/sshd /root/.ssh \
+    && chmod 700 /root/.ssh \
+    && ssh-keygen -t ed25519 -f /root/.ssh/id_ed25519 -N '' -q \
+    && cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys \
+    && chmod 600 /root/.ssh/authorized_keys /root/.ssh/id_ed25519 \
+    && printf 'Host *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n    LogLevel ERROR\n' \
+       > /root/.ssh/config \
+    && chmod 600 /root/.ssh/config \
+    && sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config \
+    && sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+
+# Open MPI refuses to run as root unless told explicitly; containers here have no
+# unprivileged user, and the topology is disposable.
+ENV OMPI_ALLOW_RUN_AS_ROOT=1 \
+    OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
+    OMPI_MCA_btl_vader_single_copy_mechanism=none
+
+# Force TCP between ranks. Without this Open MPI may still select shared memory
+# for co-located containers, which would defeat the purpose of this topology.
+ENV OMPI_MCA_btl=tcp,self \
+    OMPI_MCA_pml=ob1
+
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

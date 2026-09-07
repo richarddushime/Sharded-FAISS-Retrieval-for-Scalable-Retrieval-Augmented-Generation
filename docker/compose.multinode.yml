@@ -1,0 +1,110 @@
+# Multi-container MPI topology: one rank per container, TCP between ranks.
+#
+#   bash scripts/run_multinode.sh 4
+#
+# WHAT THIS IS: 4 shard containers plus a coordinator, each running one MPI
+# rank, communicating over a private compose network with the TCP BTL. This
+# exercises the MPI code path that the single-container topology cannot -- in
+# particular the collective/point-to-point behaviour discussed in the report,
+# which shared-memory transport masks.
+#
+# WHAT THIS IS NOT: a multi-node deployment. All containers share one host
+# kernel, one memory system and one NIC-less loopback fabric. Latency here is not
+# network latency and results from it must not be reported as cluster results.
+# See docker/README.multinode.md.
+#
+# No ports are published: sshd is reachable only from sibling containers.
+
+name: sharded-faiss-multinode
+
+services:
+  coordinator:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.multinode
+    image: sharded-faiss-retrieval:multinode
+    hostname: coordinator
+    working_dir: /app
+    networks: [mpinet]
+    environment:
+      OMP_NUM_THREADS: "2"
+      TOKENIZERS_PARALLELISM: "false"
+      HF_HOME: /app/.cache/huggingface
+      BEIR_DATASET: "scifact"
+    volumes:
+      - sharded_data:/app/data
+      - sharded_indexes:/app/indexes
+      - hf_cache:/app/.cache/huggingface
+    # Idle by default; run_multinode.sh execs the benchmark once peers are up.
+    command: ["/usr/sbin/sshd", "-D", "-e"]
+    depends_on:
+      - shard-1
+      - shard-2
+      - shard-3
+      - shard-4
+
+  shard-1:
+    image: sharded-faiss-retrieval:multinode
+    hostname: shard-1
+    networks: [mpinet]
+    environment:
+      OMP_NUM_THREADS: "2"
+      TOKENIZERS_PARALLELISM: "false"
+      HF_HOME: /app/.cache/huggingface
+    volumes:
+      - sharded_data:/app/data
+      - sharded_indexes:/app/indexes
+      - hf_cache:/app/.cache/huggingface
+    # sshd only; the coordinator's mpirun starts this rank's process over SSH.
+    command: ["/usr/sbin/sshd", "-D", "-e"]
+  shard-2:
+    image: sharded-faiss-retrieval:multinode
+    hostname: shard-2
+    networks: [mpinet]
+    environment:
+      OMP_NUM_THREADS: "2"
+      TOKENIZERS_PARALLELISM: "false"
+      HF_HOME: /app/.cache/huggingface
+    volumes:
+      - sharded_data:/app/data
+      - sharded_indexes:/app/indexes
+      - hf_cache:/app/.cache/huggingface
+    # sshd only; the coordinator's mpirun starts this rank's process over SSH.
+    command: ["/usr/sbin/sshd", "-D", "-e"]
+  shard-3:
+    image: sharded-faiss-retrieval:multinode
+    hostname: shard-3
+    networks: [mpinet]
+    environment:
+      OMP_NUM_THREADS: "2"
+      TOKENIZERS_PARALLELISM: "false"
+      HF_HOME: /app/.cache/huggingface
+    volumes:
+      - sharded_data:/app/data
+      - sharded_indexes:/app/indexes
+      - hf_cache:/app/.cache/huggingface
+    # sshd only; the coordinator's mpirun starts this rank's process over SSH.
+    command: ["/usr/sbin/sshd", "-D", "-e"]
+  shard-4:
+    image: sharded-faiss-retrieval:multinode
+    hostname: shard-4
+    networks: [mpinet]
+    environment:
+      OMP_NUM_THREADS: "2"
+      TOKENIZERS_PARALLELISM: "false"
+      HF_HOME: /app/.cache/huggingface
+    volumes:
+      - sharded_data:/app/data
+      - sharded_indexes:/app/indexes
+      - hf_cache:/app/.cache/huggingface
+    # sshd only; the coordinator's mpirun starts this rank's process over SSH.
+    command: ["/usr/sbin/sshd", "-D", "-e"]
+
+networks:
+  mpinet:
+    driver: bridge
+
+volumes:
+  sharded_data:
+  sharded_indexes:
+  hf_cache:
