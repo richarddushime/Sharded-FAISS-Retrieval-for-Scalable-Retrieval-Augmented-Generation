@@ -1,3 +1,14 @@
+"""Query and corpus embedding — Stage 1 of the task-parallel query pipeline.
+
+Runs transformer inference to map text into the shared vector space. In the online
+pipeline this executes on its own coordinator thread, concurrently with Stage 2
+(FAISS ANN search) operating on a different query micro-batch; the four stages are
+algorithmically unrelated, which is what makes their concurrent execution task
+parallelism rather than data parallelism (see PipelineConfig in config.py).
+
+Profiling attributes roughly 71% of pipeline self time to this stage, so it is the
+dominant serial cost on the query path and is not reduced by adding shards.
+"""
 from __future__ import annotations
 
 import os

@@ -1,3 +1,9 @@
+"""Configuration objects for the index, the shard build and the query pipeline.
+
+PipelineConfig defines the four-stage task-parallel pipeline that the online query
+path implements; the stage numbering used throughout this package and in the report
+is fixed here.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
