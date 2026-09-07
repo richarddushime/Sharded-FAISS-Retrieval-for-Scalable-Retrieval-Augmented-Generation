@@ -1,0 +1,44 @@
+id: E08
+title: Corpus scale and the sharding crossover
+claim: >-
+  Whether partitioning helps or hurts is governed by per-shard search cost relative to
+  the rest of the query path. At N=5,183 sharding reduces throughput; at N=171,332,
+  where per-shard search is roughly seventeen times more expensive, it raises throughput
+  at S=2 before declining at S=4.
+tier: full
+paper_ref: "Section X-H (Effect of corpus scale), Table VIII; Section XI"
+depends_on: [E02]
+
+setup:
+  - python scripts/ingest_beir.py --dataset trec-covid --out data/trec_covid.jsonl
+  - >-
+    python scripts/build_index.py --input-jsonl data/trec_covid.jsonl
+    --out indexes/trec_covid/s4 --shards 4 --index-kind ivf_flat
+    --omp-threads 1 --batch-size 128
+
+steps:
+  - name: shard sweep on the large corpus
+    run: >-
+      python scripts/run_bench.py --index-base indexes --dataset trec_covid
+      --shards-list 1,2,4 --queries 200 --merge-threads 4 --use-rerank
+      --out results/raw/trec_covid_bench.jsonl
+    expect: >-
+      per-shard search cost around 0.69 ms at S=1, falling to about 0.40 ms at S=2;
+      QPS rising from roughly 700 at S=1 to roughly 940 at S=2, then falling at S=4
+
+outputs:
+  - results/raw/trec_covid_bench.jsonl
+  - results/processed/trec_covid_bench.fit.json
+
+verify:
+  - pytest tests/test_results_integrity.py -q
+  - python paper/gen_assets.py
+
+notes: >-
+  Run on macOS with OMP_NUM_THREADS=1 KMP_DUPLICATE_LIB_OK=TRUE and Hugging Face offline
+  mode; other settings deadlock or segfault the build, and the network path silently
+  dominates runtime. See docs/failures.md. Shard counts S=1 and S=2 can be produced from
+  the S=4 shard payloads without re-embedding, by re-partitioning the stored vectors.npy
+  and rebuilding only the FAISS indexes, which takes seconds rather than tens of minutes.
+  The recall column moves with S under the confound of E02 and is not evidence of a
+  sharding effect on quality.
