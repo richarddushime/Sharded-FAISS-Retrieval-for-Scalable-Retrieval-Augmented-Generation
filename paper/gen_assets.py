@@ -126,6 +126,57 @@ def figure_shard_scaling() -> Path:
     return out
 
 
+def figure_corpus_scale() -> Path:
+    """Fig. — the crossover: throughput direction reverses between corpus scales.
+
+    Left panel normalises each corpus to its own S=1 throughput, so the two lines
+    are directly comparable in *direction* despite differing absolute rates. Right
+    panel gives the mechanism: per-shard search cost, the term sharding divides.
+    """
+    sc = load_sweep(RESULTS / "scifact_bench.jsonl")
+    tc = load_sweep(RESULTS / "trec_covid_bench.jsonl")
+    series = [("scifact ($N$=5,183)", sc, BLUE, "o", "-"),
+              ("trec-covid ($N$=171,332)", tc, ORANGE, "s", "-")]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(6.9, 2.6))
+
+    # Annotate above for the rising series and below for the falling one, so the
+    # two S=1 labels (which share a y of exactly 1.0) cannot collide.
+    for idx, (label, data, colour, mark, ls) in enumerate(series):
+        S = [r["shards"] for r in data]
+        rel = [r["qps"] / data[0]["qps"] for r in data]
+        ax1.plot(S, rel, ls, color=colour, marker=mark, markersize=4.5, label=label)
+        dy = 8 if idx else -13
+        for x, y, r in zip(S, rel, data, strict=True):
+            ax1.annotate(f"{r['qps']:,.0f} QPS" if x == 1 else f"{r['qps']:,.0f}",
+                         (x, y), textcoords="offset points", xytext=(0, dy),
+                         ha="center", fontsize=7, color=colour)
+    ax1.axhline(1.0, color="#898781", linestyle="--", linewidth=0.8)
+    ax1.set_xticks([1, 2, 4])
+    ax1.set_xlabel("Shards $S$")
+    ax1.set_ylabel("QPS relative to $S{=}1$")
+    ax1.set_title("(a) Throughput, normalised per corpus", fontsize=9)
+    ax1.set_ylim(0.78, 1.50)
+    ax1.legend(fontsize=7, frameon=False, loc="upper left")
+
+    for label, data, colour, mark, ls in series:
+        S = [r["shards"] for r in data]
+        srch = [r["search_ms_avg"] for r in data]
+        ax2.plot(S, srch, ls, color=colour, marker=mark, markersize=4.5, label=label)
+    ax2.set_yscale("log")
+    ax2.set_xticks([1, 2, 4])
+    ax2.set_xlabel("Shards $S$")
+    ax2.set_ylabel("per-shard search (ms, log)")
+    ax2.set_title("(b) The term sharding divides", fontsize=9)
+    ax2.legend(fontsize=7, frameon=False)
+
+    fig.tight_layout()
+    out = OUT_DIR / "corpus_scale.pdf"
+    fig.savefig(out, bbox_inches="tight")
+    plt.close(fig)
+    return out
+
+
 def figure_overlap_savings() -> Path:
     """Fig. 2 — measured task-parallel overlap across corpus size and MPI mode."""
     runs = json.loads((RESULTS / "overlap_runs.json").read_text())["runs"]
@@ -188,6 +239,13 @@ def write_manifest() -> Path:
                     for r in sweep
                 ],
             },
+            "corpus_scale.pdf": {
+                "source": "results/raw/trec_covid_bench.jsonl",
+                "source_sha256": _sha256(RESULTS / "trec_covid_bench.jsonl"),
+                "plotted": [{"shards": r["shards"], "qps": round(r["qps"], 2),
+                             "search_ms": r["search_ms_avg"]}
+                            for r in load_sweep(RESULTS / "trec_covid_bench.jsonl")],
+            },
             "overlap_scaling.pdf": {
                 "source": "results/raw/overlap_runs.json",
                 "source_sha256": _sha256(RESULTS / "overlap_runs.json"),
@@ -209,6 +267,10 @@ def write_manifest() -> Path:
                                 "source_sha256": _sha256(RESULTS / "pipeline_stages.json")},
         "probe_confound.tex": {"source": "results/raw/probe_confound.json",
                                "source_sha256": _sha256(RESULTS / "probe_confound.json")},
+        "transport.tex": {"source": "results/raw/transport_comparison.json",
+                          "source_sha256": _sha256(RESULTS / "transport_comparison.json")},
+        "corpus_scale.tex": {"source": "results/raw/trec_covid_bench.jsonl",
+                             "source_sha256": _sha256(RESULTS / "trec_covid_bench.jsonl")},
     }
     out = OUT_DIR / "figures.manifest.json"
     out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -313,7 +375,7 @@ def table_pipeline_stages() -> Path:
 
     lines = []
     for r in runs:
-        search = "---" if not r["search_attributed"] else f"{r['search_ms_avg']:.2f}"
+        search = "n/a" if not r["search_attributed"] else f"{r['search_ms_avg']:.2f}"
         lines.append(
             f"{mode_label[r['mode']]} $S={r['shards']}$ & {r['encode_ms_avg']:.2f} & {search} "
             f"& {r['merge_ms_avg']:.2f} & {r['rerank_ms_avg']:.2f} "
@@ -336,7 +398,7 @@ Mode & enc (ms) & search (ms) & merge (ms) & rerank (ms) & seq.\\ sum (ms) & ove
 \\caption{{Per-stage latency (per-query averages) and pipeline overlap savings
 (total wall time saved over {n_queries} queries; positive $=$ task parallelism
 helped), BEIR \\emph{{scifact}}, $S=4$. Values exclude the evaluation-only
-gold-recall search. Search is unattributed (---) in MPI mode because it executes
+gold-recall search. Search is unattributed (n/a) in MPI mode because it executes
 on the shard ranks while the coordinator observes only the surrounding gather;
 these runs also predate fanout/gather being recorded at all, so the MPI row's
 sequential sum and overlap savings are lower bounds. Measured with
@@ -395,10 +457,87 @@ $S$, in the same direction as recall, and neither is a property of sharding.}}
     return _write_table("probe_confound.tex", body)
 
 
+def table_transport() -> Path:
+    """Shared-memory versus TCP transport at S=4, one row per topology."""
+    data = json.loads((RESULTS / "transport_comparison.json").read_text())
+    lines = []
+    for c in data["conditions"]:
+        lines.append(
+            f"{c['containers']} & {c['transport'].split(' (')[0]} & "
+            f"{c['mean_recall_at_k']:.4f} & {c['encode_ms_avg']:.2f} & "
+            f"{c['fanout_ms_avg']:.2f} & {c['p99_ms']:.2f} & {c['qps']:.1f} & "
+            f"{c['overlap_savings_ms']:.1f} \\\\"
+        )
+    q = data["conditions"][0]["queries"]
+    body = f"""\\begin{{table}}[t]
+\\centering
+\\footnotesize
+\\resizebox{{\\columnwidth}}{{!}}{{%
+\\begin{{tabular}}{{cccccccc}}
+\\toprule
+Containers & Transport & Recall@10 & enc (ms) & fanout (ms) & p99 (ms) & QPS & overlap (ms) \\\\
+\\midrule
+{chr(10).join(lines)}
+\\bottomrule
+\\end{{tabular}}}}
+\\caption{{MPI transport comparison, BEIR \\emph{{scifact}}, $S=4$, {q} queries, single run
+per condition. Image, host, shard count and thread count are held fixed; the byte-transport
+layer is the intended variable. Fan-out is the only column attributable to the transport.
+Encode performs no MPI and differs because Docker allocates CPU per container cgroup, so
+the QPS column reflects CPU availability rather than communication; recall differs because
+the two topologies use independently built IVF indexes.}}
+\\label{{tab:transport}}
+\\end{{table}}
+"""
+    return _write_table("transport.tex", body)
+
+
+def table_corpus_scale() -> Path:
+    """Shard sweep at two corpus scales, showing where sharding starts to pay."""
+    sc = load_sweep(RESULTS / "scifact_bench.jsonl")
+    tc = load_sweep(RESULTS / "trec_covid_bench.jsonl")
+    rows = []
+    for label, data, n in (("\\emph{scifact}", sc, "5{,}183"),
+                           ("\\emph{trec-covid}", tc, "171{,}332")):
+        for i, r in enumerate(data):
+            first = f"{label} ($N={n}$)" if i == 0 else ""
+            rows.append(
+                f"{first} & {r['shards']} & {r['mean_recall_at_k']:.3f} & "
+                f"{r['search_ms_avg']:.3f} & {r['encode_ms_avg']:.2f} & "
+                f"{r['p99_ms']:.2f} & {_tex_num(r['qps'])} \\\\"
+            )
+        rows.append("\\midrule" if label.endswith("scifact}") else "")
+    body = f"""\\begin{{table}}[t]
+\\centering
+\\footnotesize
+\\resizebox{{\\columnwidth}}{{!}}{{%
+\\begin{{tabular}}{{lcccccc}}
+\\toprule
+Corpus & $S$ & Recall@10 & search (ms) & encode (ms) & p99 (ms) & QPS \\\\
+\\midrule
+{chr(10).join(r for r in rows if r)}
+\\bottomrule
+\\end{{tabular}}}}
+\\caption{{Shard sweep at two corpus scales, 200 queries per configuration, single
+run each. Per-shard search cost is the quantity that decides whether partitioning
+pays: at $N=5{{,}}183$ it is around 0.04\\,ms and throughput \\emph{{falls}} as shards
+are added, whereas at $N=171{{,}}332$ it is roughly seventeen times larger at $S=1$
+and throughput \\emph{{rises}} from $S=1$ to $S=2$. Encode times vary within each
+corpus for the warm-up reason discussed in Section~\\ref{{sec:analysis}} and should
+not be compared across rows. Recall varies with $S$ under the confound of
+Section~\\ref{{sec:confound}} and is not evidence of a sharding effect.}}
+\\label{{tab:corpusscale}}
+\\end{{table}}
+"""
+    return _write_table("corpus_scale.tex", body)
+
+
 def main() -> None:
     for path in (figure_shard_scaling(), figure_overlap_savings(),
+                 figure_corpus_scale(),
                  table_shard_sweep(), table_overlap(), table_pipeline_stages(),
-                 table_probe_confound(), write_manifest()):
+                 table_probe_confound(), table_transport(), table_corpus_scale(),
+                 write_manifest()):
         print(f"wrote {path.relative_to(REPO_ROOT)}")
 
 

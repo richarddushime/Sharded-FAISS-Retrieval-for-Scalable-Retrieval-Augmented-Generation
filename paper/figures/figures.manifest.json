@@ -1,5 +1,26 @@
 {
   "figures": {
+    "corpus_scale.pdf": {
+      "plotted": [
+        {
+          "qps": 696.07,
+          "search_ms": 0.6871847702132072,
+          "shards": 1
+        },
+        {
+          "qps": 940.76,
+          "search_ms": 0.3969737299485132,
+          "shards": 2
+        },
+        {
+          "qps": 892.93,
+          "search_ms": 0.4997883593750884,
+          "shards": 4
+        }
+      ],
+      "source": "results/raw/trec_covid_bench.jsonl",
+      "source_sha256": "9c86b448593c35c432e41602493a108a95563ea08d82c3f6faea0cd1006858a7"
+    },
     "overlap_scaling.pdf": {
       "plotted": [
         {
@@ -55,6 +76,10 @@
   },
   "generated_by": "paper/gen_assets.py",
   "tables": {
+    "corpus_scale.tex": {
+      "source": "results/raw/trec_covid_bench.jsonl",
+      "source_sha256": "9c86b448593c35c432e41602493a108a95563ea08d82c3f6faea0cd1006858a7"
+    },
     "overlap.tex": {
       "source": "results/raw/overlap_runs.json",
       "source_sha256": "eeb9e72a34479730711beb9252220d73a8e73d6d2be41382d7db7b8a2d6195be"
@@ -70,6 +95,10 @@
     "shard_sweep.tex": {
       "source": "results/raw/scifact_bench.jsonl",
       "source_sha256": "eb0265a32dc32c8d87d8ad607156bf258a91cc1591f6aea208ed10ced23e6a75"
+    },
+    "transport.tex": {
+      "source": "results/raw/transport_comparison.json",
+      "source_sha256": "e02932af23f0044322efbce4e8e49e01a57ad834de59b9e821f9e035f30feb71"
     }
   }
 }
