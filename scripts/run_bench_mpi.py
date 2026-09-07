@@ -261,7 +261,12 @@ def _run_standalone(args: argparse.Namespace) -> None:
                 )
                 merg_q.put((rec, st))
 
-    # Start all three threads
+    # TASK PARALLELISM (standalone mode). The three threads below run concurrently on
+    # *different* query micro-batches: while Stage 2 searches B_i, Stage 1 encodes B_{i+1}
+    # and Stage 3 merges/reranks B_{i-1}. The stages are algorithmically unrelated
+    # (transformer inference / IVF traversal / heap selection / TF-IDF scoring), which is
+    # what distinguishes this from data parallelism. Positive PipelineStats.overlap_savings
+    # is the measured evidence that they actually overlapped.
     t_wall_start = time.perf_counter()
     th1 = threading.Thread(target=stage1_encode, name="Enc", daemon=True)
     th2 = threading.Thread(target=stage2_search, name="Srch", daemon=True)
@@ -382,6 +387,10 @@ def _run_mpi_coordinator(
                 latencies.append(st.sequential_sum_s * 1000)
                 ps.add(st)
 
+    # TASK PARALLELISM (MPI mode). Same decomposition as the standalone path, but Stage 2
+    # runs on the shard ranks rather than a local thread: this thread pair overlaps encode
+    # (B_{i+1}) and merge+rerank (B_{i-1}) with the collectives carrying B_i to and from
+    # the shards, so the coordinator is never idle waiting on the network.
     enc_thread = threading.Thread(target=encoder_worker, name="Enc", daemon=True)
     merg_thread = threading.Thread(target=merger_worker, name="Merg", daemon=True)
     enc_thread.start()
