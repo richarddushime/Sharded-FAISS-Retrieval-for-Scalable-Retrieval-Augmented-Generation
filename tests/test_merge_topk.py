@@ -9,7 +9,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sharded_faiss.merge.topk import CandidateList, merge_topk, parallel_merge_topk
+from sharded_faiss.merge.topk import (
+    CandidateList,
+    merge_topk,
+    merge_topk_batch,
+    parallel_merge_topk,
+)
 
 
 def _reference_topk(cands: list[CandidateList], k: int) -> list[int]:
@@ -97,3 +102,32 @@ def test_non_positive_k_rejected(bad_k: int) -> None:
 def test_scores_are_returned_in_descending_order() -> None:
     out = merge_topk(_random_shards(4, m=15, seed=42), 10)
     assert list(out.scores) == sorted(out.scores, reverse=True)
+
+
+@pytest.mark.parametrize("n_shards", [1, 2, 4, 8])
+def test_batch_merge_matches_heap_merge(n_shards: int) -> None:
+    """The vectorised batch merge used by the scaling driver must agree with merge_topk."""
+    g = np.random.default_rng(n_shards)
+    nq, m, k = 7, 20, 10
+    per_query = [_random_shards(n_shards, m, seed=int(g.integers(1 << 30))) for _ in range(nq)]
+    ids = np.stack([np.concatenate([c.ids for c in q]) for q in per_query])
+    scores = np.stack([np.concatenate([c.scores for c in q]) for q in per_query])
+    got_ids, got_scores = merge_topk_batch(ids, scores, k)
+    for qi, cands in enumerate(per_query):
+        ref = merge_topk(cands, k)
+        assert [int(i) for i in got_ids[qi]] == [int(i) for i in ref.ids]
+        np.testing.assert_array_equal(got_scores[qi], ref.scores)
+
+
+def test_batch_merge_drops_padding_and_pads_short_rows() -> None:
+    ids = np.array([[3, -1, 5], [-1, -1, 9]], dtype=np.int64)
+    scores = np.array([[0.2, 0.9, 0.7], [0.5, 0.4, 0.1]], dtype=np.float32)
+    got_ids, got_scores = merge_topk_batch(ids, scores, k=4)
+    assert got_ids.tolist() == [[5, 3, -1, -1], [9, -1, -1, -1]]
+    assert np.isneginf(got_scores[1, 1:]).all()
+
+
+def test_batch_merge_breaks_ties_by_ascending_id() -> None:
+    ids = np.array([[8, 2, 5]], dtype=np.int64)
+    scores = np.array([[0.5, 0.5, 0.5]], dtype=np.float32)
+    assert merge_topk_batch(ids, scores, k=2)[0].tolist() == [[2, 5]]

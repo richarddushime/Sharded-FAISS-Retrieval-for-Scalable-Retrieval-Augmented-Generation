@@ -104,9 +104,13 @@ def test_figure_manifest_matches_the_results_it_cites() -> None:
     manifest = json.loads(manifest_path.read_text())
     assets = {**manifest["figures"], **manifest.get("tables", {})}
     for name, entry in assets.items():
-        source = REPO_ROOT / entry["source"]
-        assert source.exists(), f"{name} cites a missing source: {entry['source']}"
-        digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        assert digest == entry["source_sha256"], (
-            f"{name} was generated from an older {entry['source']}; run 'make figures'"
-        )
+        # Single-source assets record source/source_sha256; assets built from
+        # several result files record a sources mapping of path -> sha256.
+        sources = entry.get("sources") or {entry["source"]: entry["source_sha256"]}
+        for rel, expected in sources.items():
+            source = REPO_ROOT / rel
+            assert source.exists(), f"{name} cites a missing source: {rel}"
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            assert digest == expected, (
+                f"{name} was generated from an older {rel}; run 'make figures'"
+            )

@@ -1,0 +1,36 @@
+id: E09
+title: Strong scaling — pure OpenMP, pure MPI and hybrid MPI+OpenMP
+claim: >-
+  The two-phase distributed IVF search returns the sequential result for every number
+  of processing elements p = ranks x threads. On one 10-core Apple M4 its speedup at
+  p=10 is 5.3x (OpenMP), 5.2x (hybrid) and 3.6x (MPI) for IVF-SQ8, near-linear up to the
+  4 performance cores, and at most 2.4x for uncompressed vectors, which are
+  memory-bandwidth-bound.
+tier: full
+paper_ref: "Section III-C (two-phase search); Section IX-D (strong scaling), Fig. speedup, Table scaling"
+depends_on: [E08]
+
+steps:
+  - name: IVF-Flat sweep
+    run: bash scripts/run_scaling_sweep.sh ivf_flat 3840
+    expect: "OpenMP speedup flattens near 2.4x at p=10; recall identical across p up to ties"
+  - name: IVF-SQ8 sweep
+    run: bash scripts/run_scaling_sweep.sh ivf_sq8 3840
+    expect: "efficiency >= 0.85 up to p=4 for every configuration; OpenMP >= hybrid >= MPI beyond"
+  - name: exact Flat sweep
+    run: bash scripts/run_scaling_sweep.sh flat 480
+    expect: "pure MPI about 1.06x for r=2-4, tracking the bandwidth probe of E10"
+
+outputs:
+  - results/raw/scaling_ivf_flat.jsonl
+  - results/raw/scaling_ivf_sq8.jsonl
+  - results/raw/scaling_flat.jsonl
+
+verify:
+  - python paper/gen_assets.py
+
+notes: >-
+  Needs indexes/trec_covid/s1 (vectors.npy, ids.npy). Each sweep trains one quantizer and
+  caches per-rank shards under indexes/trec_covid_scaling/. One warm-up and five timed
+  passes per configuration. Placement on performance/efficiency cores is not controllable
+  on macOS; see docs/single_machine_limits.md.

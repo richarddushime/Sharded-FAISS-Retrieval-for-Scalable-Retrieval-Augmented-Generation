@@ -1,55 +1,8 @@
 {
   "figures": {
     "corpus_scale.pdf": {
-      "plotted": [
-        {
-          "qps": 696.07,
-          "search_ms": 0.6871847702132072,
-          "shards": 1
-        },
-        {
-          "qps": 940.76,
-          "search_ms": 0.3969737299485132,
-          "shards": 2
-        },
-        {
-          "qps": 892.93,
-          "search_ms": 0.4997883593750884,
-          "shards": 4
-        }
-      ],
-      "source": "results/raw/trec_covid_bench.jsonl",
-      "source_sha256": "9c86b448593c35c432e41602493a108a95563ea08d82c3f6faea0cd1006858a7"
-    },
-    "overlap_scaling.pdf": {
-      "plotted": [
-        {
-          "corpus": "scifact",
-          "mode": "standalone",
-          "overlap_savings_ms": 216.6,
-          "pipeline_speedup": 1.03
-        },
-        {
-          "corpus": "trec-covid-50k",
-          "mode": "standalone",
-          "overlap_savings_ms": 556.5,
-          "pipeline_speedup": 1.08
-        },
-        {
-          "corpus": "scifact",
-          "mode": "mpi",
-          "overlap_savings_ms": 347.0,
-          "pipeline_speedup": 1.05
-        },
-        {
-          "corpus": "trec-covid-50k",
-          "mode": "mpi",
-          "overlap_savings_ms": 818.6,
-          "pipeline_speedup": 1.13
-        }
-      ],
-      "source": "results/raw/overlap_runs.json",
-      "source_sha256": "eeb9e72a34479730711beb9252220d73a8e73d6d2be41382d7db7b8a2d6195be"
+      "source": "results/raw/shard_sweep_repeated.jsonl",
+      "source_sha256": "f80adb43e0df05c9241827e51321b4d80c1d988b7d721e347f2eb67190edc084"
     },
     "scifact_scaling.pdf": {
       "plotted": [
@@ -72,29 +25,245 @@
       "recall_target": 0.92,
       "source": "results/raw/scifact_bench.jsonl",
       "source_sha256": "eb0265a32dc32c8d87d8ad607156bf258a91cc1591f6aea208ed10ced23e6a75"
+    },
+    "single_machine_limits.pdf": {
+      "sources": {
+        "results/raw/bandwidth_probe.jsonl": "52ce4abb3fd52a82472483701750f5140ce98a126d4832501a4b28fb1f59c441",
+        "results/raw/scaling_ivf_sq8.jsonl": "ee9d148153b040ad06ef333c127227581c1e7520d228319beb54551c4a5f2374"
+      }
+    },
+    "speedup_curves.pdf": {
+      "plotted_speedup": {
+        "flat": {
+          "Hybrid ($p/2$ ranks $\\times$ 2 threads)": [
+            1.3662,
+            1.4152,
+            1.5764,
+            1.5147
+          ],
+          "Hybrid (2 ranks $\\times$ $p/2$ threads)": [
+            1.0597,
+            1.4152,
+            1.6888,
+            1.6918,
+            1.5631
+          ],
+          "Pure MPI ($p$ ranks $\\times$ 1 thread)": [
+            1.0,
+            1.0597,
+            1.0609,
+            1.0659,
+            1.3916,
+            1.6253,
+            1.4189,
+            1.5071
+          ],
+          "Pure OpenMP (1 rank $\\times$ $p$ threads)": [
+            1.0,
+            1.3662,
+            1.6974,
+            1.9645,
+            1.9323,
+            2.1135,
+            2.3048,
+            2.2227
+          ]
+        },
+        "ivf_flat": {
+          "Hybrid ($p/2$ ranks $\\times$ 2 threads)": [
+            1.3063,
+            1.5242,
+            1.9073,
+            1.8059
+          ],
+          "Hybrid (2 ranks $\\times$ $p/2$ threads)": [
+            1.3767,
+            1.5242,
+            2.1081,
+            2.2056,
+            2.2643
+          ],
+          "Pure MPI ($p$ ranks $\\times$ 1 thread)": [
+            1.0,
+            1.3767,
+            1.4928,
+            1.4028,
+            1.4593,
+            1.5154,
+            1.4684,
+            1.2311
+          ],
+          "Pure OpenMP (1 rank $\\times$ $p$ threads)": [
+            1.0,
+            1.3063,
+            1.4997,
+            1.6346,
+            1.9437,
+            2.2453,
+            2.3332,
+            2.4032
+          ]
+        },
+        "ivf_sq8": {
+          "Hybrid ($p/2$ ranks $\\times$ 2 threads)": [
+            1.8619,
+            3.3949,
+            4.4597,
+            4.3885
+          ],
+          "Hybrid (2 ranks $\\times$ $p/2$ threads)": [
+            1.9197,
+            3.3949,
+            3.7276,
+            4.6675,
+            5.1489
+          ],
+          "Pure MPI ($p$ ranks $\\times$ 1 thread)": [
+            1.0,
+            1.9197,
+            2.7682,
+            3.3802,
+            2.9182,
+            3.1775,
+            3.5962,
+            3.638
+          ],
+          "Pure OpenMP (1 rank $\\times$ $p$ threads)": [
+            1.0,
+            1.8619,
+            2.675,
+            3.4432,
+            3.3481,
+            3.8141,
+            4.7014,
+            5.275
+          ]
+        }
+      },
+      "sources": {
+        "results/raw/bandwidth_probe.jsonl": "52ce4abb3fd52a82472483701750f5140ce98a126d4832501a4b28fb1f59c441",
+        "results/raw/scaling_flat.jsonl": "adfca008152b66794b56e0cbb58e8e65866d1e2955ef91b75eb6086d80118a58",
+        "results/raw/scaling_ivf_flat.jsonl": "5dbcf8af66c65203e9b908529229779e01a6bbecc4f289b13c302d3bfc9d27e5",
+        "results/raw/scaling_ivf_sq8.jsonl": "ee9d148153b040ad06ef333c127227581c1e7520d228319beb54551c4a5f2374"
+      }
+    },
+    "time_to_solution.pdf": {
+      "plotted_wall_median_s": {
+        "flat": {
+          "Hybrid (2 ranks $\\times$ $p/2$ threads)": [
+            1.729,
+            1.2947,
+            1.0849,
+            1.083,
+            1.1723
+          ],
+          "Pure MPI ($p$ ranks $\\times$ 1 thread)": [
+            1.8323,
+            1.729,
+            1.7271,
+            1.7191,
+            1.3167,
+            1.1274,
+            1.2914,
+            1.2158
+          ],
+          "Pure OpenMP (1 rank $\\times$ $p$ threads)": [
+            1.8323,
+            1.3412,
+            1.0795,
+            0.9327,
+            0.9482,
+            0.8669,
+            0.795,
+            0.8244
+          ]
+        },
+        "ivf_flat": {
+          "Hybrid (2 ranks $\\times$ $p/2$ threads)": [
+            0.2479,
+            0.2239,
+            0.1619,
+            0.1547,
+            0.1507
+          ],
+          "Pure MPI ($p$ ranks $\\times$ 1 thread)": [
+            0.3413,
+            0.2479,
+            0.2286,
+            0.2433,
+            0.2339,
+            0.2252,
+            0.2324,
+            0.2772
+          ],
+          "Pure OpenMP (1 rank $\\times$ $p$ threads)": [
+            0.3413,
+            0.2613,
+            0.2276,
+            0.2088,
+            0.1756,
+            0.152,
+            0.1463,
+            0.142
+          ]
+        },
+        "ivf_sq8": {
+          "Hybrid (2 ranks $\\times$ $p/2$ threads)": [
+            0.7844,
+            0.4436,
+            0.404,
+            0.3226,
+            0.2925
+          ],
+          "Pure MPI ($p$ ranks $\\times$ 1 thread)": [
+            1.5059,
+            0.7844,
+            0.544,
+            0.4455,
+            0.516,
+            0.4739,
+            0.4187,
+            0.4139
+          ],
+          "Pure OpenMP (1 rank $\\times$ $p$ threads)": [
+            1.5059,
+            0.8088,
+            0.5629,
+            0.4374,
+            0.4498,
+            0.3948,
+            0.3203,
+            0.2855
+          ]
+        }
+      },
+      "sources": {
+        "results/raw/scaling_flat.jsonl": "adfca008152b66794b56e0cbb58e8e65866d1e2955ef91b75eb6086d80118a58",
+        "results/raw/scaling_ivf_flat.jsonl": "5dbcf8af66c65203e9b908529229779e01a6bbecc4f289b13c302d3bfc9d27e5",
+        "results/raw/scaling_ivf_sq8.jsonl": "ee9d148153b040ad06ef333c127227581c1e7520d228319beb54551c4a5f2374"
+      }
     }
   },
   "generated_by": "paper/gen_assets.py",
   "tables": {
     "corpus_scale.tex": {
-      "source": "results/raw/trec_covid_bench.jsonl",
-      "source_sha256": "9c86b448593c35c432e41602493a108a95563ea08d82c3f6faea0cd1006858a7"
+      "source": "results/raw/shard_sweep_repeated.jsonl",
+      "source_sha256": "f80adb43e0df05c9241827e51321b4d80c1d988b7d721e347f2eb67190edc084"
     },
-    "overlap.tex": {
-      "source": "results/raw/overlap_runs.json",
-      "source_sha256": "eeb9e72a34479730711beb9252220d73a8e73d6d2be41382d7db7b8a2d6195be"
-    },
-    "pipeline_stages.tex": {
-      "source": "results/raw/pipeline_stages.json",
-      "source_sha256": "2500e99133c5acff5e5bf7cf9bc665bc5bdc699376a2d02e6e106586b4f88d77"
+    "pipeline_speedup.tex": {
+      "source": "results/raw/pipeline_speedup.jsonl",
+      "source_sha256": "916bf25f38351ac3d16f3d19a58f7b498ee151e4e10cbcd680d4fc2805c6532d"
     },
     "probe_confound.tex": {
       "source": "results/raw/probe_confound.json",
       "source_sha256": "baad146d52d7fe160fc8f1d859082120470842898087e3cbb854e414dc7d8e86"
     },
-    "shard_sweep.tex": {
-      "source": "results/raw/scifact_bench.jsonl",
-      "source_sha256": "eb0265a32dc32c8d87d8ad607156bf258a91cc1591f6aea208ed10ced23e6a75"
+    "scaling.tex": {
+      "sources": {
+        "results/raw/scaling_flat.jsonl": "adfca008152b66794b56e0cbb58e8e65866d1e2955ef91b75eb6086d80118a58",
+        "results/raw/scaling_ivf_flat.jsonl": "5dbcf8af66c65203e9b908529229779e01a6bbecc4f289b13c302d3bfc9d27e5",
+        "results/raw/scaling_ivf_sq8.jsonl": "ee9d148153b040ad06ef333c127227581c1e7520d228319beb54551c4a5f2374"
+      }
     },
     "transport.tex": {
       "source": "results/raw/transport_comparison.json",

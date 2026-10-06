@@ -1,12 +1,11 @@
 id: E08
-title: Corpus scale and the sharding crossover
+title: Shard sweep at two corpus scales
 claim: >-
-  Whether partitioning helps or hurts is governed by per-shard search cost relative to
-  the rest of the query path. At N=5,183 sharding reduces throughput; at N=171,332,
-  where per-shard search is roughly seventeen times more expensive, it raises throughput
-  at S=2 before declining at S=4.
+  When the shards of a query are searched in turn on one core, partitioning lowers
+  retrieval-only throughput at both corpus scales (N=5,183 and N=171,332): it adds
+  search calls and, with clamped cell counts and fixed nprobe, examined vectors.
 tier: full
-paper_ref: "Section X-H (Effect of corpus scale), Table VIII; Section XI"
+paper_ref: "Section IX-F (shard sweep at two corpus scales), Table corpusscale"
 depends_on: [E02]
 
 setup:
@@ -17,28 +16,22 @@ setup:
     --omp-threads 1 --batch-size 128
 
 steps:
-  - name: shard sweep on the large corpus
-    run: >-
-      python scripts/run_bench.py --index-base indexes --dataset trec_covid
-      --shards-list 1,2,4 --queries 200 --merge-threads 4 --use-rerank
-      --out results/raw/trec_covid_bench.jsonl
+  - name: repeated sweep, alternating shard order, both corpora
+    run: bash scripts/run_shard_sweep_repeated.sh 3
     expect: >-
-      per-shard search cost around 0.69 ms at S=1, falling to about 0.40 ms at S=2;
-      QPS rising from roughly 700 at S=1 to roughly 940 at S=2, then falling at S=4
+      median QPS highest at S=1 on both corpora; search time per query (summed over
+      shards) rising with S
 
 outputs:
-  - results/raw/trec_covid_bench.jsonl
-  - results/processed/trec_covid_bench.fit.json
+  - results/raw/shard_sweep_repeated.jsonl
 
 verify:
-  - pytest tests/test_results_integrity.py -q
   - python paper/gen_assets.py
 
 notes: >-
   Run on macOS with OMP_NUM_THREADS=1 KMP_DUPLICATE_LIB_OK=TRUE and Hugging Face offline
-  mode; other settings deadlock or segfault the build, and the network path silently
-  dominates runtime. See docs/failures.md. Shard counts S=1 and S=2 can be produced from
-  the S=4 shard payloads without re-embedding, by re-partitioning the stored vectors.npy
-  and rebuilding only the FAISS indexes, which takes seconds rather than tens of minutes.
-  The recall column moves with S under the confound of E02 and is not evidence of a
-  sharding effect on quality.
+  mode (docs/failures.md). A single-run sweep is not reliable on a heterogeneous laptop:
+  one of three trec-covid S=1 runs measured 2.2x lower throughput, and an earlier single
+  run without warm-up (results/raw/trec_covid_bench.jsonl) recorded a 35% gain at S=2
+  that the repeated sweep does not reproduce. S=1 and S=2 shards can be produced from
+  the S=4 payloads by re-partitioning vectors.npy without re-embedding.

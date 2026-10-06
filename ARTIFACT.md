@@ -16,14 +16,16 @@ An MPI-sharded FAISS retrieval system for RAG. A corpus is hash-partitioned
 across `S` shards searched in parallel by MPI ranks; a coordinator overlaps four
 algorithmically distinct stages — transformer encoding, ANN search, heap-based
 top-k merge, and BM25 lexical reranking — across successive query micro-batches;
-FAISS's OpenMP pool provides thread parallelism inside each shard.
+FAISS's OpenMP pool provides thread parallelism inside each shard. A separate
+strong-scaling kernel (two-phase distributed IVF) measures speedup for pure OpenMP,
+pure MPI and hybrid MPI+OpenMP on 1–10 processing elements.
 
 | | |
 |---|---|
 | Language | Python 3.10+ |
 | Key dependencies | FAISS (CPU), Open MPI via mpi4py, sentence-transformers, NumPy |
-| Hardware | Any x86-64 or arm64 CPU. No GPU, no cluster, no accelerator. |
-| Corpora | BEIR `scifact` (5,183 docs) and `trec-covid` (~171k docs), downloaded on demand |
+| Hardware | Any x86-64 or arm64 CPU; no cluster needed. Measured on an Apple M4 (4P+6E cores, 16 GB), where sentence-transformers runs the encoder on the GPU (MPS). |
+| Corpora | BEIR `scifact` (5,183 docs) and `trec-covid` (171,332 docs), both evaluated, downloaded on demand |
 | License | MIT ([LICENSE](LICENSE)) |
 | Citation | [CITATION.cff](CITATION.cff) |
 
@@ -48,7 +50,11 @@ paper are the numbers in `results/`. It requires no network access.
 The full tier re-measures on your hardware. Absolute QPS and latency **will not
 match** the committed values — those were collected on an Apple-silicon laptop.
 What should reproduce is the shape: recall at or above the 0.92 target across
-shard counts, positive overlap savings, and a positive fitted `alpha`.
+shard counts; identical results from the scaling kernel at every p; speedup curves
+whose ordering (compute-dense index above uncompressed vectors) and saturation follow
+the machine's memory bandwidth; and a pipeline speedup that stays below
+Σ stage / max stage. Absolute speedups depend on the core count, core types and
+memory bandwidth of the machine.
 
 ## 3. Getting started
 
@@ -79,11 +85,14 @@ command that checks it. Full specifications, including expected outcomes, are in
 |---|---|---|---|---|
 | C1 | Sharding is lossless: sharded top-k == unsharded top-k for exact indexes with `M >= k` | [E01](experiments/E01_correctness.yaml) | `pytest tests/test_sharded_equivalence.py` | smoke |
 | C2 | Recall stays at or above the 0.92 target as `S` grows; QPS follows `S/(α·logS + β·RTT + γ)` | [E02](experiments/E02_shard_scaling.yaml) | `make full` | full |
-| C3 | Task-parallel overlap is real and positive, and grows with corpus size | [E03](experiments/E03_task_parallel_overlap.yaml) | `make full` | full |
+| C3 | Pipelining the four stages speeds up the serving path by at most Σ/max (1.12× here); measured 1.06× standalone against a sequential run | [E03](experiments/E03_task_parallel_overlap.yaml) | `make pipeline-speedup` | full |
 | C4 | β becomes identifiable once runs span multiple RTT conditions | [E04](experiments/E04_wan_rtt.yaml) | Linux + `tc/netem` | full |
 | C5 | A straggler timeout trades recall for bounded p99 | [E05](experiments/E05_straggler_timeout.yaml) | `mpirun ... --timeout-s` | full |
 | C6 | The recall/latency/footprint trade-off across index families holds under sharding | [E06](experiments/E06_index_ablation.yaml) | `make full` | full |
 | C7 | BM25 is genuinely distinct work, not padding | [E07](experiments/E07_rerank_ablation.yaml) | `pytest tests/test_bm25.py` | smoke |
+| C8 | With shards searched in turn on one core, partitioning lowers throughput at both corpus scales | [E08](experiments/E08_corpus_scale.yaml) | `bash scripts/run_shard_sweep_repeated.sh 3` | full |
+| C9 | The two-phase kernel returns the sequential result for every p; IVF-SQ8 reaches 5.3× (OpenMP) / 5.2× (hybrid) / 3.6× (MPI) at p=10, uncompressed vectors ≤ 2.4× | [E09](experiments/E09_strong_scaling.yaml) | `make scaling` | full |
+| C10 | All processes share one memory system: 64 GB/s from one, 73 GB/s from 2–4, ~111 GB/s peak | [E10](experiments/E10_memory_bandwidth.yaml) | `scripts/probe_bandwidth.py` under `mpirun` | full |
 
 Supporting the whole set: `tests/test_results_integrity.py` re-fits the scaling
 law from `results/raw/` and asserts it reproduces the committed coefficients in
@@ -115,17 +124,21 @@ Stated plainly, because an artifact that hides these is harder to trust than one
 that does not:
 
 - **Single-machine measurements.** Every committed number comes from MPI ranks
-  on one host. Inter-node network effects are *emulated* with `tc/netem`
-  (E04), never measured on a real cluster interconnect.
-- **The published scaling sweep is small.** `results/raw/scifact_bench.jsonl`
-  covers S ∈ {1,2,4} on a 5,183-document corpus. That is below the project's own
-  N ≥ 100k target, and too small for IVF/HNSW recall to degrade the way it would
-  at scale. `trec-covid` closes this and is what the container defaults to, but
-  its full ~171k-document sweep is not among the committed results.
-- **No repeat-run variance.** Committed values are single runs. There are no
-  error bars, and the overlap figures in particular should be read as point
-  measurements — see the caveat recorded inside
-  `results/raw/overlap_runs.json`.
+  on one host. Memory bandwidth, the GPU and the cores are shared by all ranks,
+  which bounds the measured speedups; multi-node scaling and network costs are
+  not measured. The measured limits and what they prevent are in
+  [docs/single_machine_limits.md](docs/single_machine_limits.md).
+- **Heterogeneous, unpinned cores.** 4 performance + 6 efficiency cores, and
+  macOS cannot bind threads, so every speedup curve changes slope at p = 5 and
+  single runs are unreliable.
+- **Repetitions.** Strong-scaling configurations: median of 5 timed passes after
+  a warm-up; pipeline and repeated shard-sweep cells: median of 3 runs. The
+  transport comparison and the older `results/raw/*_bench.jsonl` sweeps are single
+  runs. The single-run `trec_covid_bench.jsonl` gain at S = 2 is not reproduced by
+  the repeated sweep and is withdrawn; `overlap_runs.json` and
+  `pipeline_stages.json` are superseded (notes inside each file).
+- **Corpus size.** Corpora beyond 171,332 documents were not attempted; the
+  offline build materialises the whole corpus in memory (`docs/failures.md`).
 - **QPS is measured against a warm, in-process pipeline**, not a served endpoint
   with connection handling or admission control.
 - **The straggler-timeout path is correct for shared-memory MPI only.** A

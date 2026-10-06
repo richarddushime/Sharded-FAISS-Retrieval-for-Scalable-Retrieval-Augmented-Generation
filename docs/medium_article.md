@@ -90,8 +90,8 @@ These four stages run in a **pipelined thread architecture** on the coordinator:
 
 ```
 Thread-1  (Enc):   [enc B0]         [enc B1]         [enc B2]
-MPI thread:                [bcast0][gather0][bcast1][gather1]
-Thread-2  (Merg):                           [merge+rerank B0] [merge+rerank B1]
+Thread-2 (MPI):            [bcast0][gather0][bcast1][gather1]
+Thread-3  (Merg):                           [merge+rerank B0] [merge+rerank B1]
 Shard ranks (OMP):         [srch B0]        [srch B1]
 ```
 
@@ -233,7 +233,7 @@ overlap_savings = max(0, sequential_sum_of_stages - actual_wall_time)
 pipeline_speedup = sequential_sum / wall_time
 ```
 
-A positive `overlap_savings` is empirical proof that the pipeline reduced end-to-end latency compared to running stages in sequence.
+A positive `overlap_savings` shows that stages overlapped. It does **not** show that the pipeline was faster than running the stages in sequence: stages that run side by side slow each other down, and that slow-down inflates `sequential_sum`. The honest measurement is to run the same stages twice — once one batch at a time (`--schedule sequential`), once pipelined — and divide the two wall times.
 
 ```python
 @dataclass
@@ -259,7 +259,7 @@ The benchmark output looks like:
   stage_avg: encode=36.28ms search=0.17ms merge=0.03ms rerank=0.67ms
 ```
 
-A 1.03× speedup from task parallelism on this corpus — modest, but measurable and reproducible; embedding dominates the other stages at this scale, so there's less to overlap (see "MPI overhead dominates" below).
+That report also timed the encoder's multi-second model load inside the window (hence `encode=36.28ms`; steady state is about 5.6 ms). Measured against a sequential run with the encoder warmed up, the pipeline gives **1.06×** — close to its ceiling of 1.12×, because encoding is 89% of each query's time and a pipeline can only hide the rest.
 
 ---
 
@@ -277,13 +277,30 @@ These are real numbers from the artifact on the BEIR `scifact` corpus — real I
 
 A few observations:
 
-**Recall@10 now actually moves with shard count** (0.966 → 0.986 → 0.998), instead of sitting pinned at 1.000 everywhere the way it did on the old toy corpus — real passages have real semantic structure for IVF quantization and BM25 reranking to act on. With only 200 queries per point this is one measurement, not a fitted trend; more queries and repeated seeds would be needed to treat this as a real recall-vs-*S* curve.
+**Recall@10 moves with shard count** (0.966 → 0.986 → 0.998) rather than sitting pinned at 1.000 — real passages have semantic structure for IVF quantization and BM25 reranking to act on. Resist reading that as an effect of sharding, though: the sweep varies two other things at the same time, and the last observation below returns to why the trend is not reportable.
 
-**MPI overhead dominates at small scale.** The jump from ~1,445 QPS (4-shard standalone) to 27 QPS (4-shard MPI, 5 real OS processes via `mpirun`) shows that at *N* = 5,183, per-query MPI bcast/gather overhead vastly exceeds the search savings from sharding — the standalone path amortizes embedding across a thread pipeline, while the MPI path pays full per-query coordination cost with a small `--mpi-batch`. At *N* ≥ 100,000 with an IVF or HNSW index (where single-shard search takes tens of milliseconds), the balance reverses: MPI overhead becomes a small fraction of search time, and throughput scales near-linearly with *S*. `scripts/ingest_beir.py --dataset trec-covid` (~171k docs) is the path to that experiment.
+**The MPI row is not comparable with the others.** The standalone rows time retrieval only (queries are encoded before the clock starts); the MPI row's 27 QPS includes encoding and, in that run, the model load. With the encoder warmed up, the MPI pipeline serves about 139 QPS end to end against 167 QPS standalone.
 
-**The meaningful scaling experiments are still TBD** — they require a corpus ≥ 100k documents (`scifact` alone doesn't clear that bar) and a sweep across approximate index families. This run validates correctness and measures pipeline overhead on real data; the full experiments fit scaling law parameters α, β, γ:
+**Larger corpus, same direction.** On the full `trec-covid` corpus (*N* = 171,332), repeated runs with alternating order give 7,662 / 2,734 / 2,518 retrieval-only QPS at *S* = 1 / 2 / 4: sharding still makes this driver slower, because it searches the shards one after another on one core. An earlier single run had shown a 35% gain at *S* = 2; its *S* = 1 configuration ran first, cold, and the repeated runs do not reproduce it. Where sharding does pay is when the shards are searched *in parallel*: the strong-scaling study reaches 5.3× on ten cores with compressed vectors, and about 2.4× with uncompressed ones, which saturate the laptop's memory bandwidth.
+
+**The scaling law is only partly identifiable from this data.** The model is
 
 $$\text{QPS} \approx \frac{S}{\alpha \log S + \beta \cdot \text{RTT} + \gamma}$$
+
+with α for coordination growing in shard count, β for the network round-trip penalty, and γ a
+fixed per-query cost. Every run here shares one network condition, so β is collinear with the
+intercept and the fit returns exactly 0 — a statement about the data, not a finding about
+networks. Recovering β needs runs spanning several emulated RTT conditions, which the code
+supports (`run_bench.py --rtt-ms`, `wan_emulation.sh`) but which have not been performed. The
+index-family sweep is likewise built and not run.
+
+**What is not measured here.** Single machine, single runs, no warm-up, three shard counts,
+one client driver. And the recall column above moves with *S* for a reason that is *not*
+sharding: the sweep holds `nprobe` fixed while the effective `nlist` shrinks with shard size,
+so each shard examines a larger fraction of its own index as *S* grows, and the candidate pool
+grows linearly in *S* as well. Both push recall the same way partitioning would. That trend is
+therefore reported nowhere as a finding — separating it needs a controlled sweep holding the
+examined fraction and the total candidate budget constant.
 
 ---
 
@@ -339,13 +356,13 @@ The artifact covers the architecture, all four parallelism axes, and correctness
 
 1. **Scale up**: use a corpus of ≥ 100k documents with IVF-Flat, HNSW, and IVF-PQ indexes. This is where ANN approximate indexes start degrading recall under sharding, and where the communication/search ratio becomes favorable for distributed retrieval.
 
-2. **Measure pipeline speedup**: compare sequential mode (`--mpi-batch 1`, `--no-rerank`) against pipeline mode (`--mpi-batch 64`, `--use-rerank`) on the same hardware and corpus. The `PipelineStats.overlap_savings_s` field gives you the per-run number; repeating across *S* ∈ {1, 2, 4, 8} lets you plot speedup vs. shard count.
+2. **Run on more than one machine**: on one laptop all ranks share one memory bus and one GPU, which caps both the retrieval speedup and the end-to-end speedup (see `docs/single_machine_limits.md`).
 
 3. **Recall vs p99 frontier**: sweep `--timeout-s` from 0 (wait-all) to 0.5 (aggressive straggler cutoff). Plot recall@10 on the Y axis, p99 latency on the X axis. This is the operational knob that lets a production deployment trade quality for tail latency.
 
 4. **WAN emulation**: add artificial RTT with Linux `tc netem` and fit the β parameter in the scaling law. This quantifies how much of the QPS ceiling is due to communication overhead vs. compute.
 
-5. **Fill Table 3 in the paper**: once the pipeline speedup numbers are in, the per-stage breakdown table becomes concrete evidence for the task parallelism claim.
+5. **Replicate the encoder**: with encoding at 89% of query time, only parallel encoders (several GPUs or nodes) can make the end-to-end speedup significant.
 
 ---
 
@@ -357,7 +374,7 @@ The artifact covers the architecture, all four parallelism axes, and correctness
 
 **BM25 is not just an add-on.** In a production RAG system, dense retrieval finds semantically similar passages but misses exact keyword matches. BM25 reranking recovers them. Running BM25 in Stage 4 concurrently with the next round's dense search gives you both quality improvement and task-parallel efficiency. It is the one architectural decision that simultaneously advances retrieval quality and satisfies a parallelism requirement.
 
-**Measure the overlap.** A pipeline without instrumentation is just a claim. `PipelineStats.overlap_savings_s` gives you a single number that either proves or disproves that task parallelism reduced your wall time. If it's positive, you have evidence. If it's zero, you need to look at batch sizes and queue depths.
+**Measure the speedup, not the overlap.** A pipeline without instrumentation is just a claim, but overlap is not speedup either. Run the same stages sequentially and pipelined and compare wall times; compare the result with Σ stage / max stage, the most a pipeline can give. If one stage dominates, no pipeline will help — speed up or replicate that stage instead.
 
 ---
 

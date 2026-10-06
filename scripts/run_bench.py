@@ -108,6 +108,10 @@ def bench_sharded_standalone(
     q_lines = rng.choice(meta0, size=min(queries, len(meta0)), replace=False)
     q_texts = [json.loads(line)["text"] for line in q_lines]
 
+    # Encoder is lazy: without this call the first encode would also time the
+    # multi-second model load. Encoding runs in bulk before t_start, so the QPS
+    # reported below is retrieval-only (search + merge + rerank).
+    encoder.encode_texts(q_texts[:batch_size], batch_size=batch_size)
     with Timer() as t_enc:
         q_vecs = encoder.encode_texts(q_texts, batch_size=batch_size)
     enc_per_q = t_enc.dt / max(len(q_texts), 1)

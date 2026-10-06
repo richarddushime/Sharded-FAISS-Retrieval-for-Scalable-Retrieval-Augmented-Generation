@@ -40,6 +40,12 @@ class Encoder:
             )
         return self._model
 
+    @property
+    def resolved_device(self) -> str:
+        """Device the model actually runs on; with device=None sentence-transformers
+        picks it (the Apple GPU, "mps", on the reference machine). Loads the model."""
+        return str(self._lazy_model().device)
+
     def encode_texts(self, texts: Iterable[str], batch_size: int = 64) -> np.ndarray:
         model = self._lazy_model()
         emb = model.encode(

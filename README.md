@@ -27,29 +27,50 @@ sources and generated figures).
 
 ## Parallelism Axes
 
-| Dimension | What runs in parallel | Where |
-|---|---|---|
-| **Data ∥ (inter-node)** | Same FAISS ANN on disjoint corpus partitions | MPI ranks 1…S |
-| **Data ∥ (offline)** | Same index build on disjoint shard data | `ThreadPoolExecutor` in `build_index.py` |
-| **Task ∥ Stage 1** | Transformer neural-net inference (embedding) | Thread-1 on coordinator |
-| **Task ∥ Stage 2** | IVF/HNSW graph traversal + quantized distance | MPI bcast/gather + shard ranks |
-| **Task ∥ Stage 3** | Heap sort over shard candidate lists | Thread-2 (`parallel_merge_topk`) |
-| **Task ∥ Stage 4** | BM25 TF×IDF lexical scoring — *different algorithm* | Thread-2, after merge |
-| **Intra-node (shard)** | FAISS OpenMP batch search across `nq` queries | `OMP_NUM_THREADS` / `faiss.omp_set_num_threads` |
-| **Intra-node (coord)** | `ThreadPoolExecutor` parallel merge | `parallel_merge_topk` in coordinator |
+FAISS (Facebook AI Similarity Search) returns, for a query vector, the k most similar of
+N stored vectors. The query path (encode → IVF search → merge → BM25 rerank) is
+parallelised at three nested levels:
 
-**Key distinction**: Data parallelism = same ANN op, different data. Task parallelism = different algorithms (neural net, graph traversal, heap sort, TF×IDF) running concurrently on different query batches via thread queues.
+| Level | Kind | What runs in parallel | Where |
+|---|---|---|---|
+| 1 | **Task ∥** | The four algorithmically different stages, pipelined over successive micro-batches | Coordinator threads + bounded queues |
+| 2 | **Data ∥, inter-process** | The same IVF search on disjoint corpus partitions (and, in the two-phase kernel, disjoint centroid slices) | MPI ranks |
+| 3 | **Data ∥, intra-process** | The `nq` queries of a micro-batch, split over OpenMP threads | FAISS inside each rank (`faiss.omp_set_num_threads`) |
+| – | Device ∥ | Transformer encoder on the Apple GPU (MPS) | Coordinator, Stage 1 |
+| – | Data ∥, offline | Same index build per partition | `ThreadPoolExecutor` in `build_index.py` |
+
+Levels 2 and 3 multiply: `r` ranks × `t` threads = `p` processing elements for search.
+Data parallelism = same algorithm, different data. Task parallelism = different
+algorithms running concurrently on different query batches.
+
+## Results at a glance
+
+Strong scaling of the retrieval kernel on trec-covid (N = 171,332), one Apple M4
+(4 performance + 6 efficiency cores), speedup T(1)/T(p) at p = 10:
+
+| Index | Pure OpenMP | Hybrid (2 ranks × 5 threads) | Pure MPI |
+|---|---|---|---|
+| IVF-SQ8 (compute-dense) | 5.28× | 5.15× | 3.64× |
+| IVF-Flat | 2.40× | 2.26× | 1.23× |
+| Flat (exact) | 2.22× | 1.56× | 1.51× |
+
+- IVF-SQ8 is near-linear up to the 4 performance cores; uncompressed vectors are
+  memory-bandwidth-bound (one core already draws 64 of the 73 GB/s the P-cores share).
+- End-to-end, the encoder (GPU) is 89% of query time, so the four-stage pipeline is
+  bounded at 1.12× and measures 1.06× against a sequential run.
+- What a single machine cannot show (multi-node scaling, network costs, parallel
+  encoders) is measured and listed in [docs/single_machine_limits.md](docs/single_machine_limits.md).
 
 ### Pipeline timeline (steady state)
 
 ```
 Thread-1 (Enc):    [enc B0]          [enc B1]          [enc B2]
-MPI thread:                [bcast0][gather0][bcast1][gather1][bcast2]
-Thread-2 (Merge):                           [merge+rerank B0] [merge+rerank B1]
+Thread-2 (MPI):            [bcast0][gather0][bcast1][gather1][bcast2]
+Thread-3 (Merge):                           [merge+rerank B0] [merge+rerank B1]
 Shard ranks:                       [srch B0 (OMP)]  [srch B1 (OMP)]
 ```
 
-`enc(B_{i+1})` overlaps with shard search of `B_i`; `merge+rerank(B_{i-1})` overlaps with the next search round. Overlap savings = `T_enc + T_merge + T_rerank` hidden behind `T_search`.
+`enc(B_{i+1})` overlaps with shard search of `B_i`; `merge+rerank(B_{i-1})` overlaps with the next search round. At steady state one batch completes per slowest-stage time, so the pipeline speedup over a sequential run is bounded by `Σ stage / max stage`.
 
 ---
 
@@ -77,13 +98,18 @@ src/sharded_faiss/       — the system, organised by pipeline stage
     metrics.py           — StageTimes, PipelineStats, Timer
 
 scripts/                 — runnable drivers
-  ingest_beir.py         — pull a real BEIR corpus (scifact = quick/small,
-                           trec-covid = clears the N>=100k scaling target)
+  ingest_beir.py         — pull a real BEIR corpus (scifact = 5,183 docs,
+                           trec-covid = 171,332 docs; both are evaluated)
   build_index.py         — embed + build per-shard indexes (parallel build)
   build_indexes_sweep.py — build a whole shard-count sweep in one call
   run_bench_single.py    — single-node FAISS baseline
   run_bench_mpi.py       — 4-stage pipeline benchmark (standalone + MPI)
   run_bench.py           — multi-shard sweep with per-stage timing table
+  run_scaling.py         — strong-scaling kernel (two-phase distributed IVF, r ranks × t threads)
+  run_scaling_sweep.sh   — pure OpenMP / pure MPI / hybrid sweep over p = 1…10
+  run_pipeline_speedup.sh — pipelined vs sequential schedule, standalone and MPI
+  run_shard_sweep_repeated.sh — repeated, order-alternated shard sweep on both corpora
+  probe_bandwidth.py     — aggregate memory bandwidth vs number of processes
   run_config.py          — YAML-driven config runner
   check_shard_correctness.py — sharded vs. exhaustive top-k on a real corpus
   verify_data.py         — check corpora against docs/data_manifest.json
@@ -111,6 +137,8 @@ docs/
   DATA.md                — corpus provenance, checksums, licensing
   data_manifest.json     — machine-readable checksums for scripts/verify_data.py
   codebase_overview.md, implementation.md, overview_details.md, medium_article.md
+  failures.md            — operational failure log from corpus scaling
+  single_machine_limits.md — measured limits of one machine and what they prevent
   refs/                  — third-party background papers (FAISS, product quantization)
 
 dashboard/               — observability UI (partly simulated; see its README)
@@ -156,8 +184,9 @@ options):
 # Quick to try: ~5k docs, downloads and embeds in well under a minute
 python scripts/ingest_beir.py --dataset scifact --out data/scifact.jsonl
 
-# The real scaling target: ~171k docs, clears this project's N>=100k bar
-# (bigger download; CPU embedding time for ~171k docs is non-trivial)
+# The larger evaluated scale: 171,332 docs, used by the strong-scaling study
+# (scripts/run_scaling_sweep.sh) and the repeated shard sweep.
+# On macOS use OMP_NUM_THREADS=1 KMP_DUPLICATE_LIB_OK=TRUE — see docs/failures.md.
 python scripts/ingest_beir.py --dataset trec-covid --out data/trec_covid.jsonl
 ```
 
@@ -195,13 +224,16 @@ python scripts/run_bench_mpi.py \
   --omp-threads 4
 ```
 
-Output includes per-stage timing and pipeline overlap savings:
+Output includes per-stage timing:
 ```
-Sharded-pipeline (standalone) results: q=200 shards=4 mean_recall@10=1.0000 ... eval_overhead_ms=...
-[standalone-pipeline] pipeline report: QPS=... overlap_savings=...ms speedup=...x
-  stage_avg: encode=...ms search=...ms merge=...ms rerank=...ms
+standalone (pipelined) results: q=200 shards=4 encoder=mps:0 mean_recall@10=... QPS=...
+[standalone-pipelined] pipeline report:  queries=200  QPS=...  wall=...ms  seq_sum=...ms ...
+  stage_avg:  encode=...ms  fanout=...ms  search=...ms  gather=...ms  merge=...ms  rerank=...ms
 ```
-`eval_overhead_ms` is the exact gold-index recall search — timed separately and excluded from QPS/`overlap_savings`, since it's an evaluation cost, not a pipeline stage.
+The encoder is warmed up before the timer starts, and recall against the exact index is
+computed after it stops. Add `--schedule sequential` to run the same stages one batch at a
+time on one thread; the pipeline speedup is `T_seq / T_pipe` between the two runs
+(`seq_sum/wall` overstates it, because overlapped stages slow each other down).
 
 ### 4. MPI multi-rank (5 ranks = 1 coordinator + 4 shards)
 
@@ -235,7 +267,32 @@ python scripts/run_bench.py \
   --out results/raw/scifact_bench.jsonl
 ```
 
-Prints a table with columns: `Shards | Recall | p50ms | p99ms | QPS | enc_ms | srch_ms | merg_ms | rerank_ms | seq_sum_ms`
+Prints a table with columns: `Shards | Recall | p50ms | p99ms | QPS | enc_ms | srch_ms | merg_ms | rerank_ms | seq_sum_ms`.
+QPS is retrieval-only (queries are encoded in bulk before the timer starts), and
+`srch_ms` is summed over all shards, which this driver searches in turn. Single runs are
+noisy on a heterogeneous laptop; `scripts/run_shard_sweep_repeated.sh` repeats the sweep
+with alternating shard order.
+
+### 6. Strong scaling: pure OpenMP vs pure MPI vs hybrid
+
+```bash
+# r ranks × t threads for 1 ≤ r·t ≤ 10, three index types, 5 timed passes each
+bash scripts/run_scaling_sweep.sh ivf_flat 3840
+bash scripts/run_scaling_sweep.sh ivf_sq8 3840
+bash scripts/run_scaling_sweep.sh flat 480
+make figures    # paper/figures/speedup_curves.pdf, paper/tables/scaling.tex
+```
+
+`scripts/run_scaling.py` is a two-phase distributed IVF search: every rank scores its
+slice of the centroids, an `Allgather` picks the global top-`nprobe` cells, and every
+rank scans those cells for its own documents. Total work and the result are identical
+for every rank count, so `T(1)/T(p)` is a classical strong-scaling speedup.
+
+### 7. Pipeline speedup against a sequential run
+
+```bash
+bash scripts/run_pipeline_speedup.sh indexes/scifact/s4 4 400 3
+```
 
 ---
 
@@ -302,8 +359,8 @@ it falls back to the 2-parameter local fit and reports β=0.
 
 ## Key Design Decisions
 
-- **BM25 vs ANN**: Stage 4 (BM25) is the "algorithmically distinct task" required for true task parallelism. ANN uses dense float32 cosine distance; BM25 uses sparse integer TF×IDF — completely different data structures, numerical operations, and memory access patterns.
-- **Non-blocking straggler timeout**: uses MPI `irecv`/`isend` point-to-point only — never mixed with the collective `comm.gather()` used on the no-timeout path, since a rank calling a collective while another only does point-to-point is a mismatched call count (undefined behavior in the MPI standard, and a real bug we found and fixed during review). Coordinator polls with `Request.test()` until deadline, then cancels. Correct for shared-memory MPI; a real WAN deployment still needs an ACK handshake so a cancelled shard learns its result was dropped.
+- **BM25 vs ANN**: Stage 4 (BM25) is the "algorithmically distinct task" required for true task parallelism. ANN uses dense float32 cosine distance; BM25 uses sparse term-frequency/inverse-document-frequency weights over token bags — completely different data structures, numerical operations, and memory access patterns.
+- **Non-blocking straggler timeout**: uses MPI `irecv`/`isend` point-to-point only — never mixed with the collective `comm.gather()` used on the no-timeout path, since a rank calling a collective while another only does point-to-point is a mismatched call count (undefined behavior in the MPI standard, and invisible under a single-host transport, which buffers the unmatched payload rather than deadlocking). Coordinator polls with `Request.test()` until deadline, then cancels. Correct for shared-memory MPI; a real WAN deployment still needs an ACK handshake so a cancelled shard learns its result was dropped.
 - **Parallel merge**: `parallel_merge_topk` reduces merge complexity from `O(S·M log k)` to `O((S/T)·M log k + T log k)` using `ThreadPoolExecutor`.
 - **FAISS batch search**: `batch_search_topk(index, q_matrix, k)` passes `(nq, d)` to FAISS which uses its internal OpenMP pool — intra-node data parallelism across queries within one shard.
 
@@ -316,6 +373,8 @@ it falls back to the 2-parameter local fit and reports β=0.
 | Verify offline, no downloads | `make smoke` |
 | Re-measure on this machine | `make full` |
 | Check corpora match the recorded checksums | `python scripts/verify_data.py` |
+| Strong-scaling sweep (OpenMP / MPI / hybrid) | `make scaling` |
+| Pipeline speedup vs sequential | `make pipeline-speedup` |
 | Regenerate figures from `results/` | `make figures` |
 | Build the paper | `make paper` |
 | Pin the exact measured environment | `pip install -r requirements.lock.txt` |
@@ -330,7 +389,7 @@ Figures and tables contain no hardcoded numbers — `paper/gen_assets.py` reads
 `results/raw/` at build time, emits `paper/figures/*.pdf` and
 `paper/tables/*.tex`, and writes `paper/figures/figures.manifest.json`
 recording exactly which measurements went into each asset. `paper/main.tex`
-pulls the overlap table in with `\input{tables/overlap.tex}`.
+pulls the tables in with `\input{tables/...}` (e.g. `tables/scaling.tex`).
 
 ## Citing
 

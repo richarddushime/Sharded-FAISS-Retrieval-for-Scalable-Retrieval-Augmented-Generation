@@ -1,0 +1,29 @@
+=== BASELINE BUILD STATS ===
+
+Page count:
+Pages:           21
+
+Undefined references:
+0
+0
+
+Overfull boxes:
+0
+0
+
+Underfull boxes:
+18
+
+Font warnings:
+      10
+
+=== RUFF CHECK ===
+All checks passed!
+
+=== PYTEST ===
+........................................................................ [ 40%]
+.sssss.sss.............................................................. [ 81%]
+................................                                         [100%]
+=========================== short test summary info ============================
+SKIPPED [8] tests/test_experiment_specs.py:93: full-tier experiment; outputs are produced by the operator
+168 passed, 8 skipped in 0.32s

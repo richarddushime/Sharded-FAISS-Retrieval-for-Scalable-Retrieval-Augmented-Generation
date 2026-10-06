@@ -1,0 +1,19 @@
+id: E10
+title: Aggregate memory bandwidth of one machine
+claim: >-
+  Processes on one machine share one memory system: one process streams 64 GB/s, two to
+  four together 73 GB/s, and the aggregate peaks near 111 GB/s only once efficiency cores
+  join. This ceiling bounds every bandwidth-bound kernel in E09.
+tier: full
+paper_ref: "Section X (Limits of a Single Machine), Fig. limits(a)"
+depends_on: []
+
+steps:
+  - name: bandwidth versus process count
+    run: >-
+      for r in 1 2 3 4 5 6 8 10; do mpirun --bind-to none -np $r
+      python scripts/probe_bandwidth.py results/raw/bandwidth_probe.jsonl; done
+    expect: "aggregate GB/s flat for 2-4 processes, rising only beyond 4"
+
+outputs:
+  - results/raw/bandwidth_probe.jsonl

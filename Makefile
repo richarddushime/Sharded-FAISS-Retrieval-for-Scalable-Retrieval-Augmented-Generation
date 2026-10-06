@@ -16,7 +16,7 @@ else
 OMP_GUARD :=
 endif
 
-.PHONY: help setup test lint fmt smoke full figures paper docker-sim dashboard freeze clean
+.PHONY: help setup test lint fmt smoke full scaling pipeline-speedup figures paper docker-sim docker-multinode dashboard freeze clean
 
 help:
 	@echo "Setup"
@@ -31,6 +31,9 @@ help:
 	@echo "Reproduce (needs network on first run)"
 	@echo "  make full           measure on this machine  [DATASET=$(DATASET) SHARDS=$(SHARDS)]"
 	@echo "  make docker-sim     the same, in a Linux container with Open MPI"
+	@echo "  make docker-multinode  one rank per container over TCP (still one host)"
+	@echo "  make scaling        strong scaling, pure OpenMP / MPI / hybrid  [needs indexes/trec_covid/s1]"
+	@echo "  make pipeline-speedup  pipelined vs sequential schedule  [needs indexes/scifact/s4]"
 	@echo ""
 	@echo "Outputs"
 	@echo "  make figures        regenerate paper/figures/ from results/"
@@ -58,6 +61,15 @@ smoke:
 full:
 	@$(OMP_GUARD) bash scripts/reproduce_all.sh full $(DATASET) $(SHARDS)
 
+# Strong scaling (docs/single_machine_limits.md); writes results/raw/scaling_<kind>.jsonl.
+scaling:
+	PY=$(PY) bash scripts/run_scaling_sweep.sh ivf_flat 3840
+	PY=$(PY) bash scripts/run_scaling_sweep.sh ivf_sq8 3840
+	PY=$(PY) bash scripts/run_scaling_sweep.sh flat 480
+
+pipeline-speedup:
+	PY=$(PY) bash scripts/run_pipeline_speedup.sh indexes/scifact/s4 4 400 3
+
 figures:
 	$(PY) paper/gen_assets.py
 
@@ -66,6 +78,11 @@ paper:
 
 docker-sim:
 	docker compose run --rm mpi-sim 4
+
+# One rank per container over TCP. Still a single host — see
+# docker/README.multinode.md before citing anything it produces.
+docker-multinode:
+	bash scripts/run_multinode.sh 4
 
 dashboard:
 	$(PY) -m pip install -q -e ".[dashboard]"

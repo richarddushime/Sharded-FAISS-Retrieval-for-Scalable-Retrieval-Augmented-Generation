@@ -12,14 +12,14 @@ This document maps the repository structure, the runtime dataflow, and how all f
 | **Data ∥ offline** | Same index build on disjoint shard data | `ThreadPoolExecutor` in `build_index.py` |
 | **Task ∥ Stage 1** | Transformer neural-net inference | Thread-1 on coordinator (`Encoder`) |
 | **Task ∥ Stage 2** | IVF/HNSW graph traversal + quantised distance | MPI bcast/gather + shard FAISS calls |
-| **Task ∥ Stage 3** | Heap sort over score-ranked candidate lists | Thread-2 (`parallel_merge_topk`) |
-| **Task ∥ Stage 4** | BM25 TF×IDF lexical scoring | Thread-2 (`BM25Index.rerank`) |
+| **Task ∥ Stage 3** | Heap sort over score-ranked candidate lists | Thread-3 (`parallel_merge_topk`) |
+| **Task ∥ Stage 4** | BM25 lexical scoring over token bags | Thread-3 (`BM25Index.rerank`) |
 | **Intra-node (shard)** | FAISS OpenMP batch search | `batch_search_topk` → `index.search(matrix)` |
-| **Intra-node (coord)** | `ThreadPoolExecutor` parallel merge | `parallel_merge_topk` in coordinator |
+| **Intra-node (coord)** | Python `ThreadPoolExecutor` two-level merge (not OpenMP) | `parallel_merge_topk` in coordinator |
 
 **Key distinction:**
 - Data parallelism = *same* algorithm, *different* data partition.
-- Task parallelism = *different* algorithms (neural net, graph traversal, heap sort, TF×IDF) running concurrently on *different* query batches via thread queues.
+- Task parallelism = *different* algorithms (neural net, graph traversal, heap sort, BM25 lexical scoring) running concurrently on *different* query batches via thread queues.
 
 ---
 
@@ -39,8 +39,8 @@ flowchart TD
   subgraph online[Online — 4-Stage Task-Parallel Pipeline]
     direction LR
     enc[Stage 1\nEncoder\nThread-1] --> mpi[Stage 2\nMPI bcast/gather\n+ shard FAISS OMP]
-    mpi --> merge[Stage 3\nParallel heap merge\nThread-2]
-    merge --> rerank[Stage 4\nBM25 reranking\nThread-2]
+    mpi --> merge[Stage 3\nParallel heap merge\nThread-3]
+    merge --> rerank[Stage 4\nBM25 reranking\nThread-3]
     rerank --> out[Top-k results]
   end
 
@@ -53,13 +53,14 @@ flowchart TD
 
 ```
 Thread-1  (Enc):   [enc B0]         [enc B1]         [enc B2]
-MPI thread:                [bcast0][gather0][bcast1][gather1]
-Thread-2  (Merg):                           [merge+rerank B0] [merge+rerank B1]
+Thread-2 (MPI):            [bcast0][gather0][bcast1][gather1]
+Thread-3  (Merg):                           [merge+rerank B0] [merge+rerank B1]
 Shard ranks (OMP):         [srch B0]        [srch B1]
                    |-------|-------|-------|-------|-------|
                    t0      t1      t2      t3      t4
 
-overlap savings ≈ T_enc + T_merge + T_rerank hidden behind T_search
+pipeline speedup over a sequential run ≤ Σ stage / max stage
+(1.12× when encoding is 89% of query time; measured 1.06×)
 ```
 
 ---
@@ -70,8 +71,8 @@ overlap savings ≈ T_enc + T_merge + T_rerank hidden behind T_search
 flowchart LR
   subgraph coord[Rank 0 — Coordinator]
     encT[Thread-1\nEncoder]
-    mpiT[Main thread\nMPI bcast / gather]
-    mergT[Thread-2\nMerger + BM25 Reranker]
+    mpiT[Thread-2, main thread\nMPI bcast / gather]
+    mergT[Thread-3\nMerger + BM25 Reranker]
     encT -- encoded batch --> mpiT
     mpiT -- gathered candidates --> mergT
   end
@@ -118,7 +119,7 @@ flowchart TD
 
 Doc IDs are globally stable because shard indexes use `IndexIDMap2` (`add_with_ids`).
 
-The gold-index search itself is timed separately (`eval_overhead_s` / `eval_overhead_ms_avg`) and excluded from `wall_s`/QPS/per-query latency in both `run_bench_mpi.py` and `run_bench.py` — it's an evaluation-only cost, not part of the production pipeline, so it must not dilute `overlap_savings`/`pipeline_speedup` or the QPS-vs-shards curve `fit_scaling_law` consumes.
+The gold-index search is an evaluation-only cost. `run_bench.py` times it separately (`eval_overhead_ms_avg`) and excludes it from QPS and latency; `run_bench_mpi.py` computes recall for all queries after its timer stops, because the search would otherwise run concurrently with encoding and could not be subtracted soundly.
 
 ---
 
@@ -151,12 +152,12 @@ flowchart TD
   fanout --> search[Stage 2b: shard FAISS search\nOMP batch, top-M per shard]
   search --> gather[Stage 2c: MPI gather\ncollect candidate lists]
   gather --> merge3[Stage 3: parallel heap merge\nThreadPoolExecutor T threads]
-  merge3 --> rerank3[Stage 4: BM25 rerank\nTF×IDF lexical scoring]
+  merge3 --> rerank3[Stage 4: BM25 rerank\nlexical scoring over token bags]
   rerank3 --> stop[record latency\ncompute recall]
   stop --> stats[p50/p95/p99 and QPS\nper-stage avg ms\noverlap_savings ms]
 ```
 
-`overlap_savings = max(0, sequential_sum_of_stages − wall_time)` — a positive value proves task parallelism reduced end-to-end latency. "compute recall" (the exact gold-index search) is timed out-of-band and subtracted from `wall_time` before this is computed — see the note in [Recall@k and gold reference](#recallk-and-gold-reference) above.
+`overlap_savings = max(0, sequential_sum_of_stages − wall_time)` shows that stages overlapped, but it is not a speedup: overlapped stages slow each other down and their inflated times enter the sum. The pipeline speedup is measured as `T_seq / T_pipe` by running the same driver with `--schedule sequential` and `--schedule pipelined` (`scripts/run_pipeline_speedup.sh`). Recall is computed after the timer stops.
 
 ---
 
@@ -198,7 +199,7 @@ merge/topk.py
   parallel_merge_topk  — two-level ThreadPoolExecutor merge, O((S/T)·M log k + T log k)
 
 rerank/bm25.py
-  BM25Index            — TF×IDF lexical reranker (Stage 4)
+  BM25Index            — BM25 lexical reranker (Stage 4)
     .build(texts, ids) — builds IDF table, tokenises corpus
     .rerank(query, candidate_ids, top_k) — scores and re-orders candidates
     .score_batch(...)  — returns (score, id) pairs for score fusion
@@ -255,6 +256,18 @@ docker_mpi_sim.sh       — container entrypoint: ingest_beir.py pulls BEIR_DATA
                           "trec-covid", ~171k docs; BEIR_DATASET=scifact for a ~5k-doc
                           faster backup) → build indexes → mpirun bench
 
+verify_data.py          — check corpora and indexes against docs/data_manifest.json
+                          (sizes, checksums, shard counts); exits non-zero on drift
+
+reproduce_all.sh        — tiered reproduction driver: `smoke` runs offline with no model
+                          download; `full` measures on this machine
+
+run_multinode.sh        — brings up docker/compose.multinode.yml (one rank per container
+                          over TCP) and runs the bench across it
+
+make_toy_dataset.py     — synthetic corpus generator, kept as a zero-network last resort;
+                          not wired into any default corpus path
+
 wan_emulation.sh        — Linux tc/netem RTT/loss emulation helper
 ```
 
@@ -262,11 +275,37 @@ wan_emulation.sh        — Linux tc/netem RTT/loss emulation helper
 
 YAML files passed to `run_config.py` for reproducible experiment runs.
 
-### Deployment — `docker-compose.yml`, `docker/Dockerfile`, `k8s/`
+### Deployment — `docker/`, `docker-compose.yml`, `k8s/`
 
-- `docker/Dockerfile` installs Open MPI + CPU-only torch + project deps.
-- `docker-compose.yml` — `mpi-sim` service: runs all MPI ranks in one container (process-level simulation with shared-memory MPI).
+Two container topologies, both on a single host:
+
+- `docker/Dockerfile` + `docker-compose.yml` — the `mpi-sim` service runs all S+1 ranks in
+  **one** container over shared-memory MPI. `make docker-sim`.
+- `docker/Dockerfile.multinode` + `docker/compose.multinode.yml` — **one rank per
+  container**, communicating only over TCP between separate namespaces. `make
+  docker-multinode`, driven by `scripts/run_multinode.sh`.
 - `k8s/` — namespace + Jobs with `emptyDir` (ephemeral) or PVC (persistent) storage.
+
+The container-per-rank topology is **not a multi-node result**: the containers share one
+kernel, traffic stays on loopback, and there is no failure isolation. It isolates the
+*transport* while holding everything else fixed. Read `docker/README.multinode.md` before
+citing anything it produces — the image embeds an SSH key for rank launch and must not be
+pushed to a registry.
+
+### Everything else at the top level
+
+```
+tests/          150 offline tests + 6 full-tier skips; `make test`
+experiments/    E01-E08 declarative YAML specs (claim, tier, steps, outputs, verify)
+results/raw/    committed measurements; results/processed/ holds fitted coefficients
+profiling/      cProfile output, gprof2dot call graphs, summary.md
+paper/          main.tex plus gen_assets.py, which rebuilds every figure and table
+                from results/raw/ with no hardcoded numbers
+dashboard/      Flask observability UI; `make dashboard` serves it on :5050
+Makefile        the entry point for all of the above; `make help` lists targets
+ARTIFACT.md     artifact-evaluation instructions
+docs/DATA.md    corpus provenance, checksums, licensing
+```
 
 ---
 
@@ -283,9 +322,21 @@ YAML files passed to `run_config.py` for reproducible experiment runs.
 
 ## How to reproduce the benchmark
 
+The short path is the Makefile:
+
+```bash
+make setup     # create .venv and install with dev extras
+make test      # offline suite, no model download
+make smoke     # full offline reproduction tier
+make full      # measure on this machine   [DATASET=scifact SHARDS=1,2,4]
+make paper     # regenerate figures, then build paper/main.pdf
+```
+
+The same steps by hand:
+
 ```bash
 # 1. install
-python3 -m venv .venv && source .venv/bin/activate && pip install -e .
+python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"
 
 # 2. get a corpus (real BEIR benchmark data; --list shows sizing options)
 python scripts/ingest_beir.py --dataset scifact --out data/scifact.jsonl

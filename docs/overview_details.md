@@ -253,36 +253,51 @@ showed — too easy to be informative). That's a real signal that splitting the 
 changes what the system finds, which is exactly the trade-off this project exists to
 measure.
 
-We also compared against the project's own stated goals (recall ≥0.92, response time
-≤50ms, throughput ≥5,000 questions/second, from the original project proposal):
-recall cleared the bar comfortably; response time and throughput did not yet, at this
-small scale — which matches expectations, since a real "does sharding pay off" story
-only shows up once there's enough data that a single computer would actually struggle
-(over 100,000 documents; `scifact` is 5,183). The full path to that experiment
-(`--dataset trec-covid`, ~171,000 documents, no cap) is built and documented but still
-slow to run in full on an ordinary laptop — see the next paragraph for a smaller,
-already-completed step in that direction.
+But notice the speed column: adding shards made the system **slower**, not faster. That
+is the honest headline at this size. Splitting 5,183 documents divides a search step that
+already costs about 0.04 milliseconds, while adding coordination work that costs more than
+that. You cannot win by dividing something that was never the expensive part.
 
-**Bugs found and fixed along the way** (the unglamorous but important part of any real
-system): a message-passing mismatch between computers that could silently hang the
-straggler-timeout feature; a search-index tuning bug that made small shards' indexes
-close to useless; and three separate spots where the time spent double-checking answers
-was accidentally counted as if it were real work time, making the system look slower
-than it actually is. All three are fixed and verified against real runs — see
-[`docs/implementation.md`](implementation.md) for the full technical write-up.
+**So we ran it again on a corpus 33× larger** — the full `trec-covid` benchmark, 171,332
+medical abstracts — three times per shard count, alternating the order of the runs:
 
-**Does the task parallelism from Section 4 actually help more at a bigger scale?**
-We tested this directly on a 50,000-document slice of `trec-covid` (a real, harder,
-medical-literature benchmark — 12,500 docs/shard, about 10× `scifact`'s per-shard size).
-The measured overlap between pipeline stages genuinely grew: `overlap_savings` roughly
-doubled (216.6ms→556.5ms standalone; 347.0ms→818.6ms over MPI) and speedup improved
-(1.03×→1.08× standalone; 1.05×→1.13× over real `mpirun`). One honest surprise: this
-wasn't because FAISS search got slow enough to rival encoding, the way you might expect —
-search stayed under a millisecond even at 12,500 vectors/shard (FAISS's IVF search is
-simply very fast at this scale). The improvement is real and reproducible, but *why*
-exactly is not fully pinned down from one run each — plausibly the larger BM25
-double-check step doing more work per query. The full, uncapped `trec-covid` run remains
-future work.
+| Shards | Recall@10 | Speed (QPS, median of 3) | Search time per query (all shards) |
+|---|---|---|---|
+| 1 | 0.929 | 7,662 | 0.115 ms |
+| 2 | 0.963 | 2,734 | 0.344 ms |
+| 4 | 0.964 | 2,518 | 0.363 ms |
+
+Same direction as the small corpus: more shards, slower. This benchmark searches the shards
+of a query one after another on a single core, so splitting the corpus only adds search calls
+(and, with the index parameters used, more vectors examined). A single earlier run had
+suggested the opposite — two shards 35% faster than one — but its one-shard configuration ran
+first, cold, and measured search at 0.687 ms; repeated runs measure 0.115 ms and the gain
+disappears. One of the three repeated one-shard runs was itself 2× slower than the other
+two, which is what happens when the operating system places the only search thread on one
+of the laptop's slow efficiency cores.
+
+**Where sharding does pay: searching the shards in parallel.** The strong-scaling study
+(`scripts/run_scaling_sweep.sh`) answers a fixed set of 3,840 queries over the full corpus
+with up to ten processing elements — pure OpenMP threads, pure MPI ranks, or a mix:
+
+| Index | Pure OpenMP | Hybrid (2 ranks × 5 threads) | Pure MPI |
+|---|---|---|---|
+| IVF-SQ8 (8-bit compressed vectors) | 5.3× | 5.2× | 3.6× |
+| IVF-Flat (uncompressed) | 2.4× | 2.3× | 1.2× |
+
+Compressed vectors scale almost linearly up to the four fast cores; uncompressed vectors hit
+the laptop's memory bandwidth almost immediately — one core already pulls 64 of the 73 GB/s
+the four fast cores can share. More MPI ranks on one machine cannot add memory bandwidth;
+more machines could. The details are in [single_machine_limits.md](single_machine_limits.md).
+
+**Does the task parallelism from Section 4 help?** Measured properly — the same stages run
+once one-after-another and once pipelined, three times each — pipelining gives **1.06×**.
+That is close to the best it could ever give here: encoding the question takes 89% of the
+time (it runs on the GPU), and a pipeline can only hide the other 11%, so the ceiling is
+1.12×. Under MPI the pipelined version is even slightly slower (0.97×), because the waiting
+shard processes keep their cores busy and the Python threads compete for the interpreter.
+Earlier "overlap savings" figures (1.03×–1.13×) overstated the gain: they counted the
+slow-down of stages running side by side as if it were time saved.
 
 ---
 
@@ -312,17 +327,30 @@ flowchart LR
 
 Being upfront about the gaps, in plain terms:
 
-- **Scale**: the real "sharding wins at scale" experiment (100,000+ documents) is set up
-  but not yet run end-to-end.
-- **Network conditions**: everything measured so far was on one machine. Real multi-computer
-  setups have network delay (latency across a data-center or the internet), which this
-  project can *simulate* (`wan_emulation.sh`) but hasn't yet measured at real scale.
-- **Different search-index types**: FAISS supports a few different search strategies
-  (the project uses one, "IVF"); comparing them against each other is planned but not done.
+- **Real separate computers**: everything here ran on one machine. There are two container
+  setups, including one that puts each shard in its own container talking only over the
+  network — but they still share a single kernel and the traffic never leaves the host.
+  Nothing here demonstrates behaviour across a real cluster.
+- **Network delay**: following from the above, no result covers what happens when shards are
+  milliseconds apart instead of microseconds. The project can *simulate* this
+  (`wan_emulation.sh`) but the runs have not been done.
+- **How many measurements**: every number above comes from a **single run** with no warm-up,
+  so there is no sense of how much they would vary on a re-run. One artifact of this is
+  visible in the results: the encoding time jumps around between shard counts in a way the
+  system has no mechanism to produce.
+- **Only three shard counts, two corpora**: 1, 2 and 4 shards on two datasets is too coarse
+  to draw a curve through, which is why the turning point above is bounded rather than
+  located.
+- **A quality measurement we deliberately do not report**: recall appears to improve as
+  shards are added, but the sweep changes two other things at the same time, so that trend
+  cannot be attributed to sharding and is left out rather than reported.
+- **Different search-index types**: FAISS supports four strategies here (the project uses
+  one, "IVF"); comparing them is built but not run.
+- **One client**: questions arrive from a single driver program, not from many users at
+  once, so real multi-user throughput is not established.
 
-None of these are secret — they're tracked openly in
-[`docs/implementation.md`](implementation.md) as "Pending," alongside everything that
-*is* done.
+All of these are tracked in [`docs/implementation.md`](implementation.md) under Limitations
+and Future work, alongside everything that *is* done.
 
 ---
 
@@ -450,4 +478,4 @@ sweep *index kind* instead.
 
 *For the technical version of everything above: [`README.md`](../README.md) (how to run it),
 [`paper/proposal.tex`](../paper/proposal.tex) (the original plan), and
-[`docs/implementation.md`](implementation.md) (what's actually done, bugs fixed, and what's left).*
+[`docs/implementation.md`](implementation.md) (how each module works, and what is not measured).*

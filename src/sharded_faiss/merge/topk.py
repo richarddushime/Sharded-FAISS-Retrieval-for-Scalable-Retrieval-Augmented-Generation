@@ -6,6 +6,9 @@ parallel_merge_topk: multi-threaded heap merge, O((S/T)·M log k + T log k)
                      uses a ThreadPoolExecutor (OpenMP-style intra-node threads)
                      so this stage itself is both algorithmically distinct from
                      ANN search (Stage 2) *and* internally thread-parallel.
+merge_topk_batch:    vectorised merge of a whole micro-batch at once; the heap
+                     merges run once per query in the interpreter, which makes
+                     the coordinator a serial bottleneck once search is parallel.
 """
 from __future__ import annotations
 
@@ -76,3 +79,34 @@ def parallel_merge_topk(
         )
 
     return merge_topk(sub_results, k)
+
+
+def merge_topk_batch(
+    ids: np.ndarray, scores: np.ndarray, k: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Global top-k for every query of a batch from concatenated shard results.
+
+    Args:
+        ids, scores: (nq, S*M) arrays, the S shard-local top-M lists of each query
+                     laid side by side; id -1 marks FAISS padding.
+        k:           results to keep per query.
+
+    Returns:
+        (ids, scores), each (nq, k), ordered by descending score with ties broken
+        by ascending id. Rows with fewer than k valid candidates are padded with
+        id -1 and score -inf.
+    """
+    if k <= 0:
+        raise ValueError("k must be > 0")
+    ids = np.asarray(ids, dtype=np.int64)
+    scores = np.where(ids < 0, -np.inf, np.asarray(scores, dtype=np.float32))
+    width = scores.shape[1]
+    order = np.lexsort((ids, -scores), axis=1)[:, :k]
+    out_ids = np.take_along_axis(ids, order, axis=1)
+    out_scores = np.take_along_axis(scores, order, axis=1)
+    out_ids = np.where(np.isfinite(out_scores), out_ids, -1)
+    if width < k:
+        pad = k - width
+        out_ids = np.pad(out_ids, ((0, 0), (0, pad)), constant_values=-1)
+        out_scores = np.pad(out_scores, ((0, 0), (0, pad)), constant_values=-np.inf)
+    return out_ids, out_scores.astype(np.float32)

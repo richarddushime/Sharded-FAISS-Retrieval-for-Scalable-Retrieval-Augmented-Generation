@@ -50,9 +50,9 @@ class PipelineConfig:
     Controls the 4-stage task-parallel query pipeline.
 
       Stage 1 — Encode:  transformer neural-net inference (Thread-1)
-      Stage 2 — Search:  FAISS ANN per shard (MPI + FAISS OpenMP)
-      Stage 3 — Merge:   heap sort over shard candidate lists (Thread-2, parallel_merge_topk)
-      Stage 4 — Rerank:  BM25 lexical scoring (Thread-2, same thread as merge)
+      Stage 2 — Search:  FAISS ANN per shard (Thread-2; MPI + FAISS OpenMP)
+      Stage 3 — Merge:   heap sort over shard candidate lists (Thread-3, parallel_merge_topk)
+      Stage 4 — Rerank:  BM25 lexical scoring (Thread-3, same thread as merge)
 
     The pipeline overlaps stages across successive query micro-batches:
       enc(B_{i+1}) ∥ search(B_i)   → encode overlaps with shard ANN search

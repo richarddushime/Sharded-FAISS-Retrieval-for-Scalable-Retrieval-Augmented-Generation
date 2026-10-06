@@ -29,7 +29,9 @@ Pipeline timeline (steady state)
   Merge-Thread:                      [merge+rerank B0][merge+rerank B1]
   Shard ranks:               [srch B0]           [srch B1]
 
-  overlap savings ≈ enc_time + merge_time per batch (at steady state)
+  At steady state a batch leaves the pipeline once per slowest-stage time, so the
+  pipeline speedup over --schedule sequential is bounded by
+  (sum of stage times) / (slowest stage time).
 
 MPI protocol (batch mode)
 ──────────────────────────
@@ -69,7 +71,7 @@ import numpy as np
 from sharded_faiss.distributed.mpi_topology import MpiTopology
 from sharded_faiss.embed.encoder import Encoder
 from sharded_faiss.index.faiss_factory import build_index, load_index, set_faiss_threads
-from sharded_faiss.index.search import batch_search_topk, search_topk
+from sharded_faiss.index.search import batch_search_topk
 from sharded_faiss.merge.topk import CandidateList, parallel_merge_topk
 from sharded_faiss.observability.metrics import PipelineStats, StageTimes, Timer
 from sharded_faiss.rerank.bm25 import BM25Index
@@ -127,27 +129,79 @@ def _gather_with_timeout(comm, shard_ranks: list[int], tag: int, timeout_s: floa
     return results
 
 
+def _report(
+    args: argparse.Namespace, mode: str, ps: PipelineStats,
+    recalls: list[float], latencies_ms: list[float], device: str,
+) -> None:
+    lat = np.array(latencies_ms, dtype=np.float64)
+    rpt = ps.report()
+    print(
+        f"{mode} ({args.schedule}) results:",
+        f"q={len(recalls)}",
+        f"shards={args.shards}",
+        f"encoder={device}",
+        f"mean_recall@{args.k}={float(np.mean(recalls)):.4f}",
+        f"p50_ms={float(np.percentile(lat, 50)):.2f}",
+        f"p95_ms={float(np.percentile(lat, 95)):.2f}",
+        f"p99_ms={float(np.percentile(lat, 99)):.2f}",
+        f"QPS={rpt['qps']:.1f}",
+    )
+    ps.print_report(prefix=f"{mode}-{args.schedule}")
+    if args.json_out is None:
+        return
+    row = {
+        "driver": "run_bench_mpi.py",
+        "mode": mode,
+        "schedule": args.schedule,
+        "shards": args.shards,
+        "index_root": str(args.index_root),
+        "queries": len(recalls),
+        "mpi_batch": args.mpi_batch,
+        "k": args.k,
+        "m": args.m,
+        "use_rerank": args.use_rerank,
+        "omp_threads": args.omp_threads,
+        "encoder_device": device,
+        "mean_recall_at_k": float(np.mean(recalls)),
+        "p50_ms": float(np.percentile(lat, 50)),
+        "p99_ms": float(np.percentile(lat, 99)),
+        **rpt,
+    }
+    args.json_out.parent.mkdir(parents=True, exist_ok=True)
+    with args.json_out.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def _recalls_in_order(gold, k: int, q_vecs_by_batch: dict, final_ids: dict) -> list[float]:
+    """Recall against the exact index, computed after the timed window closes."""
+    order = sorted(final_ids)
+    q = np.concatenate([q_vecs_by_batch[b] for b in sorted(q_vecs_by_batch)])
+    _, gold_ids = gold.search(np.ascontiguousarray(q, dtype=np.float32), k)
+    return [recall_at_k(gold_ids[i], final_ids[key], k) for i, key in enumerate(order)]
+
+
 # ─── standalone (no MPI) 4-stage pipeline ─────────────────────────────────────
 
 def _run_standalone(args: argparse.Namespace) -> None:
     """
-    4-stage task-parallel pipeline using Python threads.
+    4-stage query path in one process, pipelined on threads or run sequentially.
 
     Stage 1 (Thread-1)  Encoder:  transformer neural-net inference
-    Stage 2 (Thread-2)  Searcher: multi-shard FAISS ANN via ThreadPoolExecutor
-    Stage 3 (Thread-3)  Merger:   parallel_merge_topk (heap sort, n_threads)
-    Stage 4 (Thread-3)  Reranker: BM25 lexical scoring (same thread as merge,
-                                  overlaps with Stage 2 of the NEXT batch)
+    Stage 2 (Thread-2)  Searcher: FAISS ANN on every shard (FAISS OpenMP inside)
+    Stage 3 (Thread-3)  Merger:   parallel_merge_topk
+    Stage 4 (Thread-3)  Reranker: BM25 lexical scoring (same thread as merge)
 
-    Each stage processes a DIFFERENT query batch concurrently → task parallelism.
+    --schedule pipelined gives each stage its own thread, so different stages work
+    on different micro-batches at the same time (task parallelism). --schedule
+    sequential runs the identical stage code one batch at a time on one thread and
+    is the baseline the pipeline speedup is measured against.
     """
     import concurrent.futures as cf
 
-    encoder = Encoder(model_name=args.model)
+    encoder = Encoder(model_name=args.model, device=args.device)
     if args.omp_threads > 0:
         set_faiss_threads(args.omp_threads)
 
-    # Load shard indexes
     shard_indexes, all_ids, all_vecs, all_texts = [], [], [], []
     for sid in range(args.shards):
         shard_dir = args.index_root / f"shard_{sid:04d}"
@@ -166,143 +220,115 @@ def _run_standalone(args: argparse.Namespace) -> None:
     )
     gold = build_index(gold_cfg, gold_vecs_arr, ids=gold_ids_arr)
 
-    # Build BM25 index (Stage 4) over full corpus text
     reranker: BM25Index | None = None
     if args.use_rerank:
         reranker = BM25Index.build(all_texts, gold_ids_arr.tolist())
 
-    # Sample query texts
     meta0 = (args.index_root / "shard_0000" / "meta.jsonl").read_text().splitlines()
     rng = np.random.default_rng(args.seed)
     q_lines = rng.choice(meta0, size=min(args.queries, len(meta0)), replace=False)
     query_texts = [json.loads(line)["text"] for line in q_lines]
     batches = list(_batched(query_texts, args.mpi_batch))
 
-    # Queues connecting pipeline stages (bounded to limit memory)
-    enc_q: queue.Queue[tuple | None] = queue.Queue(maxsize=3)
-    srch_q: queue.Queue[tuple | None] = queue.Queue(maxsize=3)
-    merg_q: queue.Queue[tuple | None] = queue.Queue(maxsize=3)
+    # Loading the model takes seconds and happens once per process. Inside the
+    # timed window it would be charged to Stage 1, dominate both the stage sum and
+    # the wall time, and pull the measured pipeline speedup towards 1.
+    encoder.encode_texts(batches[0], batch_size=len(batches[0]))
+    device = encoder.resolved_device
 
-    recalls: list[float] = []
-    latencies: list[float] = []
+    final_ids: dict[tuple[int, int], np.ndarray] = {}
+    q_vecs_by_batch: dict[int, np.ndarray] = {}
+    latencies_ms: list[float] = []
     ps = PipelineStats()
-    eval_overhead_s = 0.0  # exact gold-index search for recall@k; not part of the
-                            # production pipeline, so it must not count against
-                            # wall_s when computing overlap_savings/pipeline_speedup
 
-    # ── Stage 1: Encoder thread ────────────────────────────────────────────────
-    def stage1_encode() -> None:
-        for bid, batch in enumerate(batches):
-            with Timer() as t:
-                vecs = encoder.encode_texts(batch, batch_size=len(batch))
-            enc_q.put((bid, batch, vecs, t.dt))
-        enc_q.put(None)
+    def encode(batch: list[str]) -> tuple[np.ndarray, float]:
+        with Timer() as t:
+            vecs = encoder.encode_texts(batch, batch_size=len(batch))
+        return vecs, t.dt
 
-    # ── Stage 2: Searcher thread (FAISS ANN on each shard) ────────────────────
-    def stage2_search() -> None:
-        while True:
-            item = enc_q.get()
-            if item is None:
-                srch_q.put(None)
-                return
-            bid, texts, vecs, t_enc = item
-            t0 = time.perf_counter()
-            if args.timeout_s > 0:
-                # Parallel shard search with per-shard timeout
-                futs = {}
-                with cf.ThreadPoolExecutor(max_workers=len(shard_indexes)) as ex:
-                    for si, sidx in enumerate(shard_indexes):
-                        futs[si] = ex.submit(batch_search_topk, sidx, vecs, args.m)
-                    done, _pending = cf.wait(futs.values(), timeout=args.timeout_s)
-                    shard_results = []
-                    for fut in futs.values():
-                        if fut in done:
-                            shard_results.append(fut.result())
-                        else:
-                            fut.cancel()
-            else:
-                shard_results = [batch_search_topk(sidx, vecs, args.m) for sidx in shard_indexes]
-            t_srch = time.perf_counter() - t0
-            srch_q.put((bid, texts, vecs, shard_results, t_enc, t_srch))
-
-    # ── Stage 3+4: Merger + Reranker thread ───────────────────────────────────
-    def stage3_merge_rerank() -> None:
-        nonlocal eval_overhead_s
-        while True:
-            item = srch_q.get()
-            if item is None:
-                merg_q.put(None)
-                return
-            bid, texts, vecs, shard_results, t_enc, t_srch = item
-            nq = vecs.shape[0]
-            for qi in range(nq):
-                qv = vecs[qi]
-                cand_lists = [
-                    CandidateList(ids=sr.ids[qi], scores=sr.scores[qi])
-                    for sr in shard_results
-                ]
-                with Timer() as tm:
-                    merged = parallel_merge_topk(cand_lists, args.k, args.merge_threads)
-                with Timer() as tr:
-                    if reranker is not None:
-                        final_ids = reranker.rerank(texts[qi], merged.ids.tolist(), args.k)
-                        final_ids_arr = np.array(final_ids, dtype=np.int64)
+    def search(vecs: np.ndarray) -> tuple[list, float]:
+        t0 = time.perf_counter()
+        if args.timeout_s > 0:
+            futs = {}
+            with cf.ThreadPoolExecutor(max_workers=len(shard_indexes)) as ex:
+                for si, sidx in enumerate(shard_indexes):
+                    futs[si] = ex.submit(batch_search_topk, sidx, vecs, args.m)
+                done, _pending = cf.wait(futs.values(), timeout=args.timeout_s)
+                shard_results = []
+                for fut in futs.values():
+                    if fut in done:
+                        shard_results.append(fut.result())
                     else:
-                        final_ids_arr = merged.ids[: args.k]
-                with Timer() as tev:
-                    gold_docids = search_topk(gold, qv, args.k).ids
-                    rec = recall_at_k(gold_docids, final_ids_arr, args.k)
-                eval_overhead_s += tev.dt
-                st = StageTimes(
-                    encode_s=t_enc / nq,
-                    search_s=t_srch / nq,
-                    merge_s=tm.dt,
-                    rerank_s=tr.dt,
-                )
-                merg_q.put((rec, st))
+                        fut.cancel()
+        else:
+            shard_results = [batch_search_topk(sidx, vecs, args.m) for sidx in shard_indexes]
+        return shard_results, time.perf_counter() - t0
 
-    # TASK PARALLELISM (standalone mode). The three threads below run concurrently on
-    # *different* query micro-batches: while Stage 2 searches B_i, Stage 1 encodes B_{i+1}
-    # and Stage 3 merges/reranks B_{i-1}. The stages are algorithmically unrelated
-    # (transformer inference / IVF traversal / heap selection / TF-IDF scoring), which is
-    # what distinguishes this from data parallelism. Positive PipelineStats.overlap_savings
-    # is the measured evidence that they actually overlapped.
+    def merge_rerank(bid, texts, vecs, shard_results, t_enc, t_srch) -> None:
+        nq = vecs.shape[0]
+        for qi in range(nq):
+            cand_lists = [
+                CandidateList(ids=sr.ids[qi], scores=sr.scores[qi]) for sr in shard_results
+            ]
+            with Timer() as tm:
+                merged = parallel_merge_topk(cand_lists, args.k, args.merge_threads)
+            with Timer() as tr:
+                if reranker is not None:
+                    final = np.array(reranker.rerank(texts[qi], merged.ids.tolist(), args.k),
+                                     dtype=np.int64)
+                else:
+                    final = merged.ids[: args.k]
+            final_ids[(bid, qi)] = final
+            st = StageTimes(encode_s=t_enc / nq, search_s=t_srch / nq,
+                            merge_s=tm.dt, rerank_s=tr.dt)
+            ps.add(st)
+            latencies_ms.append(st.sequential_sum_s * 1000)
+        q_vecs_by_batch[bid] = vecs
+
     t_wall_start = time.perf_counter()
-    th1 = threading.Thread(target=stage1_encode, name="Enc", daemon=True)
-    th2 = threading.Thread(target=stage2_search, name="Srch", daemon=True)
-    th3 = threading.Thread(target=stage3_merge_rerank, name="Merg", daemon=True)
-    th1.start()
-    th2.start()
-    th3.start()
+    if args.schedule == "sequential":
+        for bid, batch in enumerate(batches):
+            vecs, t_enc = encode(batch)
+            shard_results, t_srch = search(vecs)
+            merge_rerank(bid, batch, vecs, shard_results, t_enc, t_srch)
+    else:
+        enc_q: queue.Queue[tuple | None] = queue.Queue(maxsize=args.encode_queue_depth)
+        srch_q: queue.Queue[tuple | None] = queue.Queue(maxsize=args.result_queue_depth)
 
-    while True:
-        item = merg_q.get()
-        if item is None:
-            break
-        rec, st = item
-        recalls.append(rec)
-        latencies.append(st.encode_s + st.search_s + st.merge_s + st.rerank_s)
-        ps.add(st)
+        def stage1_encode() -> None:
+            for bid, batch in enumerate(batches):
+                vecs, t_enc = encode(batch)
+                enc_q.put((bid, batch, vecs, t_enc))
+            enc_q.put(None)
 
-    th1.join()
-    th2.join()
-    th3.join()
-    raw_wall_s = time.perf_counter() - t_wall_start
-    ps.wall_s = max(0.0, raw_wall_s - eval_overhead_s)
+        def stage2_search() -> None:
+            while (item := enc_q.get()) is not None:
+                bid, texts, vecs, t_enc = item
+                shard_results, t_srch = search(vecs)
+                srch_q.put((bid, texts, vecs, shard_results, t_enc, t_srch))
+            srch_q.put(None)
 
-    lat = np.array(latencies, dtype=np.float64) * 1000
-    print(
-        "Sharded-pipeline (standalone) results:",
-        f"q={len(recalls)}",
-        f"shards={args.shards}",
-        f"mean_recall@{args.k}={float(np.mean(recalls)):.4f}",
-        f"p50_ms={float(np.percentile(lat, 50)):.2f}",
-        f"p95_ms={float(np.percentile(lat, 95)):.2f}",
-        f"p99_ms={float(np.percentile(lat, 99)):.2f}",
-        f"QPS={len(recalls)/ps.wall_s:.1f}",
-        f"eval_overhead_ms={eval_overhead_s*1000:.1f}",
-    )
-    ps.print_report(prefix="standalone-pipeline")
+        def stage34_merge_rerank() -> None:
+            while (item := srch_q.get()) is not None:
+                merge_rerank(*item)
+
+        # TASK PARALLELISM. While Stage 2 searches B_i, Stage 1 encodes B_{i+1} and
+        # Stages 3-4 merge and rerank B_{i-1}: three algorithmically different
+        # routines on three different batches at once. Torch and FAISS release the
+        # GIL inside their kernels, which is what lets these threads overlap.
+        threads = [
+            threading.Thread(target=stage1_encode, name="Enc", daemon=True),
+            threading.Thread(target=stage2_search, name="Srch", daemon=True),
+            threading.Thread(target=stage34_merge_rerank, name="Merg", daemon=True),
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+    ps.wall_s = time.perf_counter() - t_wall_start
+
+    recalls = _recalls_in_order(gold, args.k, q_vecs_by_batch, final_ids)
+    _report(args, "standalone", ps, recalls, latencies_ms, device)
 
 
 # ─── MPI coordinator path ──────────────────────────────────────────────────────
@@ -313,15 +339,12 @@ def _run_mpi_coordinator(
     all_texts: list[str], gold_ids: np.ndarray,
 ) -> None:
     """
-    3-thread pipeline on coordinator rank.
+    Coordinator rank: Stage 1 and Stages 3-4 locally, Stage 2 on the shard ranks.
 
-    Thread-1 (Encoder): pre-encodes batches, pushes to enc_q.
-    Thread-2 (MPI main — this thread): bcast/gather MPI collectives.
-    Thread-3 (Merger): heap-merge + BM25 rerank, computes recall, records stats.
-
-    Overlap at steady state:
-      enc(B_{i+1})   ∥  gather(B_i)      — encode overlaps with shard search
-      merge(B_i)     ∥  gather(B_{i+1})  — merge overlaps with next shard search
+    Pipelined: Thread-1 encodes, the main thread (Thread-2) runs the collectives,
+    Thread-3 merges and reranks, so at steady state
+      enc(B_{i+1})  ∥  bcast/search/gather(B_i)  ∥  merge+rerank(B_{i-1}).
+    Sequential: the same three steps one batch at a time on the main thread.
     """
     reranker: BM25Index | None = None
     if args.use_rerank:
@@ -330,141 +353,107 @@ def _run_mpi_coordinator(
     batches = list(_batched(query_texts, args.mpi_batch))
     shard_ranks = list(range(1, topo.shard_count + 1))
 
-    enc_q: queue.Queue[tuple | None] = queue.Queue(maxsize=args.encode_queue_depth)
-    res_q: queue.Queue[tuple | None] = queue.Queue(maxsize=args.result_queue_depth)
+    # Shard ranks wait in their first bcast meanwhile; see _run_standalone for why
+    # the model load must stay outside the timed window.
+    encoder.encode_texts(batches[0], batch_size=len(batches[0]))
+    device = encoder.resolved_device
 
-    recalls: list[float] = []
-    latencies: list[float] = []
+    final_ids: dict[tuple[int, int], np.ndarray] = {}
+    q_vecs_by_batch: dict[int, np.ndarray] = {}
+    latencies_ms: list[float] = []
     ps = PipelineStats()
-    eval_overhead_s = 0.0  # exact gold-index search for recall@k; not part of the
-                            # production pipeline, so it must not count against
-                            # wall_s when computing overlap_savings/pipeline_speedup
 
-    # ── Thread-1: Encoder ──────────────────────────────────────────────────────
-    def encoder_worker() -> None:
-        for bid, batch in enumerate(batches):
-            with Timer() as t:
-                vecs = encoder.encode_texts(batch, batch_size=len(batch))
-            enc_q.put((bid, batch, vecs, t.dt))
-        enc_q.put(None)
+    def encode(batch: list[str]) -> tuple[np.ndarray, float]:
+        with Timer() as t:
+            vecs = encoder.encode_texts(batch, batch_size=len(batch))
+        return vecs, t.dt
 
-    # ── Thread-3: Merger + Reranker ────────────────────────────────────────────
-    def merger_worker() -> None:
-        nonlocal eval_overhead_s
-        while True:
-            item = res_q.get()
-            if item is None:
-                return
-            bid, texts, q_vecs, shard_cands_per_query, t_enc, t_fanout, t_gather = item
-            for q_text, qv, cand_lists in zip(
-                texts, q_vecs, shard_cands_per_query, strict=True
-            ):
-                with Timer() as tm:
-                    merged = parallel_merge_topk(cand_lists, args.k, args.merge_threads)
-                with Timer() as tr:
-                    if reranker is not None:
-                        final_ids = reranker.rerank(q_text, merged.ids.tolist(), args.k)
-                        final_ids_arr = np.array(final_ids, dtype=np.int64)
-                    else:
-                        final_ids_arr = merged.ids[: args.k]
-                with Timer() as tev:
-                    gold_docids = search_topk(gold, qv, args.k).ids
-                    rec = recall_at_k(gold_docids, final_ids_arr, args.k)
-                eval_overhead_s += tev.dt
-                recalls.append(rec)
-                nq = len(texts)
-                st = StageTimes(
-                    encode_s=t_enc / nq,
-                    # Broadcast and gather are per-batch collectives; amortise
-                    # both over the batch so a StageTimes is per-query and the
-                    # stages remain summable. Omitting fanout_s understates
-                    # sequential_sum_s, and with it overlap_savings.
-                    fanout_s=t_fanout / nq,
-                    gather_s=t_gather / nq,
-                    merge_s=tm.dt,
-                    rerank_s=tr.dt,
-                )
-                latencies.append(st.sequential_sum_s * 1000)
-                ps.add(st)
-
-    # TASK PARALLELISM (MPI mode). Same decomposition as the standalone path, but Stage 2
-    # runs on the shard ranks rather than a local thread: this thread pair overlaps encode
-    # (B_{i+1}) and merge+rerank (B_{i-1}) with the collectives carrying B_i to and from
-    # the shards, so the coordinator is never idle waiting on the network.
-    enc_thread = threading.Thread(target=encoder_worker, name="Enc", daemon=True)
-    merg_thread = threading.Thread(target=merger_worker, name="Merg", daemon=True)
-    enc_thread.start()
-    merg_thread.start()
-
-    t_wall_start = time.perf_counter()
-    batch_id = 0
-
-    # ── Thread-2 (main): MPI collectives ───────────────────────────────────────
-    while True:
-        item = enc_q.get()
-
-        if item is None:
-            # Signal shards: nq=0 → terminate
-            comm.bcast(0, root=topo.coordinator_rank)
-            comm.gather(None, root=topo.coordinator_rank)  # drain final gather
-            break
-
-        bid, batch_texts, q_vecs, t_enc = item
+    def round_trip(q_vecs: np.ndarray, batch_id: int):
         nq = q_vecs.shape[0]
-
-        # Fan-out (bcast)
         t_fanout0 = time.perf_counter()
         comm.bcast(nq, root=topo.coordinator_rank)
         comm.bcast(q_vecs, root=topo.coordinator_rank)
         t_fanout = time.perf_counter() - t_fanout0
 
-        # Gather (encoder thread overlaps here for next batch)
         t_gather0 = time.perf_counter()
         if args.timeout_s > 0:
-            # Non-blocking gather with straggler cutoff
-            # Shards use isend (tag = batch_id % 997)
-            tag = batch_id % 997
-            raw = _gather_with_timeout(comm, shard_ranks, tag, args.timeout_s)
+            raw = _gather_with_timeout(comm, shard_ranks, batch_id % 997, args.timeout_s)
             gathered_list = [raw.get(r) for r in shard_ranks]
         else:
-            gathered = comm.gather(None, root=topo.coordinator_rank)
-            gathered_list = gathered[1:]  # index 0 is coordinator's None
+            gathered_list = comm.gather(None, root=topo.coordinator_rank)[1:]
         t_gather = time.perf_counter() - t_gather0
 
-        # Organise by query: gathered_list[shard_id] = list[CandidateList] (one per query)
-        shard_cands_per_query: list[list[CandidateList]] = []
-        for qi in range(nq):
-            per_shard = []
-            for shard_result in gathered_list:
-                if shard_result is None:
-                    continue
-                if qi < len(shard_result):
-                    per_shard.append(shard_result[qi])
-            shard_cands_per_query.append(per_shard)
+        # gathered_list[shard] holds one CandidateList per query; regroup by query,
+        # skipping shards the straggler timeout dropped.
+        per_query = [
+            [res[qi] for res in gathered_list if res is not None and qi < len(res)]
+            for qi in range(nq)
+        ]
+        return per_query, t_fanout, t_gather
 
-        # Push to merger (non-blocking; merger runs concurrently with next gather)
-        res_q.put((bid, batch_texts, q_vecs, shard_cands_per_query, t_enc, t_fanout, t_gather))
-        batch_id += 1
+    def merge_rerank(bid, texts, q_vecs, per_query, t_enc, t_fanout, t_gather) -> None:
+        nq = len(texts)
+        for qi, (q_text, cand_lists) in enumerate(zip(texts, per_query, strict=True)):
+            with Timer() as tm:
+                merged = parallel_merge_topk(cand_lists, args.k, args.merge_threads)
+            with Timer() as tr:
+                if reranker is not None:
+                    final = np.array(reranker.rerank(q_text, merged.ids.tolist(), args.k),
+                                     dtype=np.int64)
+                else:
+                    final = merged.ids[: args.k]
+            final_ids[(bid, qi)] = final
+            # Broadcast and gather are per-batch collectives; amortising them over
+            # the batch keeps every StageTimes per-query and the stages summable.
+            st = StageTimes(encode_s=t_enc / nq, fanout_s=t_fanout / nq,
+                            gather_s=t_gather / nq, merge_s=tm.dt, rerank_s=tr.dt)
+            ps.add(st)
+            latencies_ms.append(st.sequential_sum_s * 1000)
+        q_vecs_by_batch[bid] = q_vecs
 
-    res_q.put(None)
-    enc_thread.join()
-    merg_thread.join()
-    raw_wall_s = time.perf_counter() - t_wall_start
-    ps.wall_s = max(0.0, raw_wall_s - eval_overhead_s)
+    t_wall_start = time.perf_counter()
+    if args.schedule == "sequential":
+        for bid, batch in enumerate(batches):
+            q_vecs, t_enc = encode(batch)
+            per_query, t_fanout, t_gather = round_trip(q_vecs, bid)
+            merge_rerank(bid, batch, q_vecs, per_query, t_enc, t_fanout, t_gather)
+    else:
+        enc_q: queue.Queue[tuple | None] = queue.Queue(maxsize=args.encode_queue_depth)
+        res_q: queue.Queue[tuple | None] = queue.Queue(maxsize=args.result_queue_depth)
 
-    lat = np.array(latencies, dtype=np.float64)
-    print(
-        "MPI-pipeline (coordinator) results:",
-        f"q={len(recalls)}",
-        f"shards={topo.shard_count}",
-        f"mean_recall@{args.k}={float(np.mean(recalls)):.4f}",
-        f"p50_ms={float(np.percentile(lat, 50)):.2f}",
-        f"p95_ms={float(np.percentile(lat, 95)):.2f}",
-        f"p99_ms={float(np.percentile(lat, 99)):.2f}",
-        f"QPS={len(recalls)/ps.wall_s:.1f}",
-        f"eval_overhead_ms={eval_overhead_s*1000:.1f}",
-    )
-    ps.print_report(prefix="mpi-pipeline")
+        def encoder_worker() -> None:
+            for bid, batch in enumerate(batches):
+                q_vecs, t_enc = encode(batch)
+                enc_q.put((bid, batch, q_vecs, t_enc))
+            enc_q.put(None)
+
+        def merger_worker() -> None:
+            while (item := res_q.get()) is not None:
+                merge_rerank(*item)
+
+        # TASK PARALLELISM (MPI mode). Same decomposition as standalone, but Stage 2
+        # runs on the shard ranks: while this thread is inside the collectives for
+        # B_i, the encoder works on B_{i+1} and the merger on B_{i-1}.
+        enc_thread = threading.Thread(target=encoder_worker, name="Enc", daemon=True)
+        merg_thread = threading.Thread(target=merger_worker, name="Merg", daemon=True)
+        enc_thread.start()
+        merg_thread.start()
+        while (item := enc_q.get()) is not None:
+            bid, batch, q_vecs, t_enc = item
+            per_query, t_fanout, t_gather = round_trip(q_vecs, bid)
+            res_q.put((bid, batch, q_vecs, per_query, t_enc, t_fanout, t_gather))
+        res_q.put(None)
+        enc_thread.join()
+        merg_thread.join()
+    ps.wall_s = time.perf_counter() - t_wall_start
+
+    # nq = 0 tells the shard ranks to leave their loop; they answer with one
+    # final gather so every rank issues the same collective sequence.
+    comm.bcast(0, root=topo.coordinator_rank)
+    comm.gather(None, root=topo.coordinator_rank)
+
+    recalls = _recalls_in_order(gold, args.k, q_vecs_by_batch, final_ids)
+    _report(args, "mpi", ps, recalls, latencies_ms, device)
 
 
 # ─── MPI shard path ────────────────────────────────────────────────────────────
@@ -544,6 +533,14 @@ def main() -> None:
     ap.add_argument("--no-rerank", dest="use_rerank", action="store_false")
     ap.add_argument("--encode-queue-depth", type=int, default=3)
     ap.add_argument("--result-queue-depth", type=int, default=3)
+    ap.add_argument("--schedule", choices=["pipelined", "sequential"], default="pipelined",
+                    help="pipelined: one thread per stage (task parallelism); sequential: "
+                         "same stages one batch at a time, the baseline for pipeline speedup")
+    ap.add_argument("--device", type=str, default=None,
+                    help="encoder device (cpu, mps, cuda); default lets sentence-transformers "
+                         "choose, which is the Apple GPU (mps) on the reference machine")
+    ap.add_argument("--json-out", type=Path, default=None,
+                    help="append one JSON result row to this file")
     args = ap.parse_args()
 
     # ── MPI init ──────────────────────────────────────────────────────────────
@@ -567,7 +564,7 @@ def main() -> None:
     topo = MpiTopology(world_size=world_size, world_rank=world_rank, shard_count=args.shards)
     topo.validate()
 
-    encoder = Encoder(model_name=args.model)
+    encoder = Encoder(model_name=args.model, device=args.device)
 
     # ── Shard rank: load local index ──────────────────────────────────────────
     shard_index = None

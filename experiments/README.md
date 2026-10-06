@@ -17,11 +17,14 @@ worse than no manifest, because it looks like a reproduction path.
 |---|---|---|
 | [E01](E01_correctness.yaml) | Sharding is lossless | smoke |
 | [E02](E02_shard_scaling.yaml) | Recall and throughput vs. shard count | full |
-| [E03](E03_task_parallel_overlap.yaml) | Task-parallel pipeline overlap | full |
+| [E03](E03_task_parallel_overlap.yaml) | Task-parallel pipeline speedup vs. sequential | full |
 | [E04](E04_wan_rtt.yaml) | Network RTT sensitivity (recovering β) | full |
 | [E05](E05_straggler_timeout.yaml) | Straggler timeout: tail latency vs. recall | full |
 | [E06](E06_index_ablation.yaml) | Index-family ablation | full |
 | [E07](E07_rerank_ablation.yaml) | BM25 rerank ablation | smoke |
+| [E08](E08_corpus_scale.yaml) | Shard sweep at two corpus scales | full |
+| [E09](E09_strong_scaling.yaml) | Strong scaling: pure OpenMP, pure MPI, hybrid | full |
+| [E10](E10_memory_bandwidth.yaml) | Aggregate memory bandwidth of one machine | full |
 
 ## Tiers
 
