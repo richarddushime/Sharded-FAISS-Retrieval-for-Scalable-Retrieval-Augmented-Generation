@@ -136,6 +136,8 @@ scaling-law coefficients).
 | `bandwidth_probe.jsonl` | `scripts/probe_bandwidth.py` | Aggregate memory bandwidth vs processes |
 | `pipeline_speedup.jsonl` | `scripts/run_pipeline_speedup.sh` | Sequential vs pipelined schedule, standalone and MPI, 3 runs each |
 | `shard_sweep_repeated.jsonl` | `scripts/run_shard_sweep_repeated.sh` | Both corpora, 3 runs with alternating shard order, BM25 off |
+| `docker/scaling_docker_ivf_flat.jsonl` | `scripts/run_scaling_docker.sh` | Container-per-rank (TCP) vs one container (shared memory), 3 launches per configuration |
+| `profiling_baseline_s4.jsonl` | `scripts/run_bench.py` | Unprofiled scifact S=4 baseline with BM25, 3 runs, for the profiling overhead |
 | `scifact_bench.jsonl`, `trec_covid_bench.jsonl` | `scripts/run_bench.py` | Single runs; encode column includes the model load; the trec-covid S=1 row is a cold-start outlier |
 | `overlap_runs.json`, `pipeline_stages.json` | `scripts/run_bench_mpi.py` (older version) | Superseded by `pipeline_speedup.jsonl`; see the note inside each file | Both are committed, and
 `tests/test_results_integrity.py` asserts the derived values still reproduce

@@ -160,3 +160,27 @@ make figures   # regenerates every figure and table from results/raw/
 The strong-scaling sweep needs `indexes/trec_covid/s1` (vectors and ids); it trains its
 own quantizers and caches per-rank shards under `indexes/trec_covid_scaling/` (about
 4.6 GB, regenerable).
+
+## Container-per-rank simulation (Docker)
+
+`bash scripts/run_scaling_docker.sh` runs the two-phase kernel (IVF-Flat, 1,920 queries)
+with one MPI rank per container over TCP, and the same rank counts inside one container
+(shared memory), in 4 capped containers built from the slim `docker/Dockerfile.scaling`
+image. Results: `results/raw/docker/scaling_docker_ivf_flat.jsonl`, report Table
+`tab:docker`.
+
+Median over three launches per configuration (alternating which topology runs first),
+each launch the median of five timed passes:
+
+| r × t | per-rank containers (TCP) | one container (shared memory) |
+|---|---|---|
+| 2×1 | 1.49×, comm. 3% | 1.52×, comm. 3% |
+| 4×1 | 1.78×, comm. 11% | 2.02×, comm. 5% |
+| 2×2 | 1.92×, comm. 12% | 2.08×, comm. 8% |
+
+TCP messaging between isolated ranks doubles the communication share at four ranks and
+costs about 12% of the speedup.
+All containers share one host, so this does not show the per-node memory bandwidth of a
+real cluster. The script stops before a configuration if host free memory falls below 20%
+or swap exceeds 1.7 GB; on a loaded laptop it stopped before measuring, and the reported
+runs were taken after a restart.

@@ -1,0 +1,38 @@
+# Container-per-rank topology for the strong-scaling kernel.
+#
+#   bash scripts/run_scaling_docker.sh
+#
+# Four identical "node" containers on a private bridge network. Each MPI rank runs
+# in its own container (separate hostname, network and process namespace, no shared
+# address space) and ranks communicate only over TCP. node-1 launches mpirun over
+# SSH. The repository is mounted read-only; only the shard cache and the results
+# directory are writable.
+#
+# NOT a multi-node deployment: all containers share one host kernel, memory system
+# and CPU set, so this measures the TCP transport and per-container isolation, not
+# the added memory bandwidth of separate nodes. No ports are published.
+
+name: sharded-faiss-scaling
+
+x-node: &node
+  image: sharded-faiss-scaling:local
+  networks: [scalenet]
+  working_dir: /app
+  volumes:
+    - ..:/app:ro
+    - ../indexes/trec_covid_scaling_docker:/cache
+    - ../results/raw/docker:/out
+  command: ["/usr/sbin/sshd", "-D", "-e"]
+  # Caps keep a runaway rank from pushing the host into swap. node-1 hosts rank 0,
+  # which also trains the shared quantizer and the exact ground truth at r=1.
+  mem_limit: 768m
+
+services:
+  node-1: { <<: *node, hostname: node-1, mem_limit: 1536m }
+  node-2: { <<: *node, hostname: node-2 }
+  node-3: { <<: *node, hostname: node-3 }
+  node-4: { <<: *node, hostname: node-4 }
+
+networks:
+  scalenet:
+    driver: bridge

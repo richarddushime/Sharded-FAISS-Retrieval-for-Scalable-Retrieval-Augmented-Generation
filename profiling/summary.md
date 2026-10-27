@@ -116,8 +116,9 @@ None of these has been implemented; this is a baseline, as the plan requires.
   appears as a single built-in entry, and its internal OpenMP threads are
   invisible. The 2.9–3.9% attributed to Stage 2 is therefore a *lower bound* on
   true FAISS cost.
-- **Profiling inflates runtime.** Profiled throughput is ~630 QPS against
-  ~1,445 QPS unprofiled at S = 4, roughly 2.3× overhead. Shares are meaningful;
+- **Profiling inflates runtime.** Profiled throughput is 621 QPS against a median of
+  1,317 QPS unprofiled at S = 4 (three runs, `results/raw/profiling_baseline_s4.jsonl`),
+  roughly 2.1× overhead. Shares are meaningful;
   absolute times are not comparable to the report's performance tables.
 - **Deterministic, not sampling.** Per-call instrumentation overweights
   functions called very often — `findall` at 5,385 calls is measured with more

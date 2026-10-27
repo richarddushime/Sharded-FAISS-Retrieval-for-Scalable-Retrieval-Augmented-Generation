@@ -137,6 +137,9 @@ def main() -> None:
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--out", type=Path, default=Path("results/raw/scaling.jsonl"))
+    ap.add_argument("--tag", type=str, default="native",
+                    help="topology label stored with each row (e.g. native, docker-1container, "
+                         "docker-per-rank-tcp)")
     args = ap.parse_args()
 
     import faiss
@@ -262,6 +265,7 @@ def main() -> None:
         "openmp" if ranks == 1 else "mpi" if args.threads == 1 else "hybrid")
     row = {
         "kind": args.kind,
+        "topology": args.tag,
         "decomposition": "two_phase_ivf" if is_ivf else "flat_shards",
         "mode": mode,
         "ranks": ranks,

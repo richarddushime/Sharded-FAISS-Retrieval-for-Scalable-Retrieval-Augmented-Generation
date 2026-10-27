@@ -250,6 +250,10 @@
       "source": "results/raw/shard_sweep_repeated.jsonl",
       "source_sha256": "f80adb43e0df05c9241827e51321b4d80c1d988b7d721e347f2eb67190edc084"
     },
+    "docker_scaling.tex": {
+      "source": "results/raw/docker/scaling_docker_ivf_flat.jsonl",
+      "source_sha256": "d03d8d95827a7e88016d4188f2ca44869015e523bfd02017e9730c43454a5d5b"
+    },
     "pipeline_speedup.tex": {
       "source": "results/raw/pipeline_speedup.jsonl",
       "source_sha256": "916bf25f38351ac3d16f3d19a58f7b498ee151e4e10cbcd680d4fc2805c6532d"

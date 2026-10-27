@@ -12,8 +12,6 @@
 \usepackage{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,decorations.pathreplacing,shapes.geometric}
-\usepackage{algorithm}
-\usepackage{algpseudocode}
 
 \hypersetup{hidelinks}
 
@@ -27,7 +25,7 @@ ID: 574241
 \begin{minipage}[t]{0.47\textwidth}
 \centering
 \textbf{Università degli Studi di Messina}\\
-Department of Mathematics and Computer Sciences
+Department of Mathematics and Computer Sciences, Physical Sciences, and Earth Sciences
 \end{minipage}\\[0.35em]
 \small\textit{Supervisor: Prof. Salvatore Distefano \quad|\quad Course: High Performance Computing}%
 }
@@ -37,13 +35,14 @@ Department of Mathematics and Computer Sciences
 \maketitle
 
 \begin{abstract}
-FAISS (Facebook AI Similarity Search) is an open-source library that, given $N$ stored vectors and a query vector, returns the $k$ stored vectors most similar to the query. In retrieval-augmented generation (RAG) it performs the retrieval step: every user question is embedded as a vector and the $k$ closest corpus passages are handed to a language model as context. This report parallelises that step. The sequential algorithm embeds the query with a transformer, selects the closest cells of an inverted-file (IVF) index, scans those cells for the top-$k$ passages and reranks them with BM25. The parallel system combines \emph{data parallelism}, partitioning the corpus over MPI ranks and the queries of a micro-batch over OpenMP threads inside each rank, with \emph{task parallelism}, pipelining the four algorithmically different stages over successive micro-batches on separate threads. A two-phase distributed IVF search divides both the centroid comparisons and the list scan over ranks, so total work does not depend on the rank count and the scores returned are identical to those of the sequential search. Strong-scaling measurements on BEIR \emph{trec-covid} ($N=171{,}332$) with up to ten processing elements on one Apple M4 compare pure OpenMP, pure MPI and hybrid MPI+OpenMP. With 8-bit scalar-quantised vectors the retrieval kernel reaches $5.3\times$ (OpenMP), $5.2\times$ (hybrid) and $3.6\times$ (MPI) at $p=10$, near-linear up to the four performance cores, but from a sequential time $4.4\times$ longer than that of uncompressed vectors. With uncompressed vectors it saturates at $2.4\times$: one core already draws 64\,GB/s of the 73\,GB/s available to the performance-core cluster and the kernel is memory-bandwidth-bound; on exact search pure MPI stays within 8\% of the measured bandwidth ratio up to six ranks. The fastest configuration is nevertheless uncompressed IVF on ten OpenMP threads, $2.0\times$ faster than the best compressed configuration. The retrieval kernel scales; the end-to-end pipeline does not. The transformer encoder runs on the single GPU and takes 89\% of query time, so the four-stage pipeline is bounded at $1.12\times$ and measures $1.06\times$ against a sequential run; under MPI the pipelined schedule measures $0.97\times$ against the sequential one, and the MPI serving path runs at $0.90\times$ the speed of the standalone one. An overlap-based estimate that reports $1.13$--$1.19\times$ is shown to overstate the gain. A repeated two-corpus shard sweep shows that partitioning without parallel search lowers throughput at both corpus scales. The single-machine limits that bound these results (shared memory bandwidth, heterogeneous cores, one shared accelerator) are measured and stated, together with the correctness invariants the measurements rest on.
+Vector similarity search sits on the critical path of retrieval-augmented generation (RAG) systems and becomes increasingly demanding as corpus size and query workload grow. FAISS (Facebook AI Similarity Search) performs this search by returning, for a query vector, the $k$ most similar of $N$ stored vectors. This report presents a horizontally sharded FAISS retrieval system that combines task parallelism, a four-stage pipeline in which encoding, approximate nearest-neighbor (ANN) search over an inverted-file (IVF) index, top-$k$ merging and BM25 (Best Match 25) reranking overlap across successive query micro-batches, with data parallelism over Message Passing Interface (MPI) ranks that own disjoint corpus partitions and over Open Multi-Processing (OpenMP) threads that split each micro-batch inside a rank. The system is described through four decomposition concerns (partitioning, communication, aggregation and mapping), and a two-phase distributed IVF search keeps the total work and the returned scores identical to the sequential search for every rank count. Strong scaling on the BEIR (Benchmarking Information Retrieval) corpus \emph{trec-covid} ($N=171{,}332$) with up to ten processing elements of an Apple M4 compares pure OpenMP, pure MPI and hybrid execution: with 8-bit scalar-quantised vectors the retrieval kernel reaches $5.3\times$, $3.6\times$ and $5.2\times$ respectively, whereas uncompressed vectors saturate the shared memory bandwidth at $2.4\times$. Partitioning without parallel search lowers throughput at both evaluated corpus scales. End to end, the encoder accounts for 89\% of query time on a single GPU, which bounds the pipeline speedup at $1.12\times$; the measured value is $1.06\times$. The evaluation also exposes correctness and measurement pitfalls that leave the output unchanged in shape, including an invalid MPI collective/point-to-point path masked by single-host transport, evaluation and initialisation work inside the timed path, an overlap-based speedup estimate that overstates the gain, and a confound coupling shard count to ANN search parameters.
 \end{abstract}
+
 
 
 \begin{IEEEkeywords}
 Approximate nearest neighbor search, FAISS, sharding, distributed retrieval, MPI, OpenMP,
-hybrid parallelism, task parallelism, top-$k$ aggregation, measurement validity
+hybrid parallelism, task parallelism, strong scaling, top-$k$ aggregation, measurement validity
 \end{IEEEkeywords}
 
 % =====================================================================
@@ -63,14 +62,13 @@ solves exactly this problem: given a collection of $N$ vectors and a query vecto
 the $k$ vectors of the collection most similar to the query. It provides exact \emph{flat}
 indexes that compare the query with every vector, inverted-file (IVF) indexes that group
 the vectors into cells and visit only the cells nearest the query, graph-based indexes such
-as HNSW~\cite{malkov2018hnsw}, and compressed indexes built on scalar or Product
-Quantization~\cite{jegou2011pq}, each with an explicit speed/quality/memory
+as HNSW (Hierarchical Navigable Small World)~\cite{malkov2018hnsw}, and compressed indexes built on scalar or Product Quantization~\cite{jegou2011pq}, each with an explicit speed/quality/memory
 trade-off~\cite{faisswiki2024}. When a corpus exceeds one machine's capacity, or one
 processor cannot search it fast enough, the standard response is to partition it across
 several indexes searched in parallel. This turns a single-machine data-structure problem
 into a parallel and distributed computing problem.
 
-\textbf{The problem in brief.} Given a question in natural language and a corpus of $N$
+\textbf{The problem.} Given a question in natural language and a corpus of $N$
 text passages, return the $k$ passages whose meaning is closest to the question. Offline,
 every passage is converted by a neural encoder into a vector of $d=384$ numbers; online,
 the question is converted the same way, and ``closest'' means the largest inner product
@@ -79,7 +77,7 @@ length $d$: on the larger corpus studied here ($N=171{,}332$) that is 66 million
 multiply-adds and 263\,MB of vector data read per question, repeated for every question a
 retrieval service receives. Approximate indexes reduce the work by examining only part of
 the corpus; parallel computing reduces the time needed to do the work that remains. This
-report studies the second, and quantifies how far it can go on one machine.
+report studies the second, and quantifies how far it can go.
 
 \subsection{Scenario and problem context}
 The scenario is the retrieval layer of a retrieval-augmented generation (RAG)
@@ -114,7 +112,7 @@ slowest shard bounds every query's latency, and quality can degrade if each shar
 candidate budget is too small. This project set out to measure those costs rather than
 assume them.
 
-\subsection{Existing solutions}
+\subsection{Existing solutions}\label{sec:existing}
 Three families exist. \emph{Centralized ANN indexing}, a single FAISS index tuned by
 index family and probe parameters, is the default and remains correct across a wide
 range of corpus sizes. \emph{Managed distributed vector databases} provide sharding,
@@ -146,25 +144,10 @@ runs would establish very little. The study addresses three questions:
         results from a sharded retrieval system can be trusted?
 \end{enumerate}
 
-The third question constrains the other two. Several configurations of this system are
-invalid in ways that leave the output indistinguishable from a correct run: an MPI protocol
-violation that completes without error, evaluation-only work inside the serving-path timer,
-and a parameter sweep whose quality trend is confounded. Distributed-retrieval correctness
-therefore cannot be established from plausible-looking output, and the evaluation treats
-protocol, partition and measurement invariants as first-class correctness properties rather
-than as checks performed after the fact. The study reports where partitioning does not pay,
-and where measurements do not support the conclusions they appear to, alongside the cases
-where it does.
-
-\textbf{Principal findings.} The retrieval kernel scales: on ten processing elements it runs
-$5.3\times$ faster than its own sequential run with 8-bit compressed vectors and $2.4\times$
-with uncompressed ones. Speedup and time to solution rank the two in opposite order: the
-compressed index starts from a sequential time $4.4\times$ longer, so the uncompressed index
-answers first, in 0.142\,s per pass of 3{,}840 queries against 0.285\,s
-(Section~\ref{sec:strongscaling}). The end-to-end pipeline does not scale: the transformer
-encoder holds 89\% of query time on the single GPU, which bounds the four-stage pipeline at
-$1.12\times$; it measures $1.06\times$, and under MPI $0.97\times$
-(Section~\ref{sec:pipespeedup}).
+The third question constrains the other two: several invalid configurations of this system
+produce output indistinguishable from a correct run (Section~\ref{sec:correctness}), so the
+evaluation treats protocol, partition and measurement invariants as first-class correctness
+properties and reports where partitioning does not pay alongside the cases where it does.
 
 % =====================================================================
 \section{Problem Rationale}\label{sec:rationale}
@@ -201,68 +184,22 @@ distributed formulation: latency is set by the slowest participating shard, not 
 one.
 
 \subsection{Current sequential solution}\label{sec:seqalg}
-The sequential solution is a single FAISS index holding all $N$ vectors in one process and
-queried by one thread: no communication, no aggregation, no coordination. It is the
-baseline every speedup in this report is measured against, and it consists of an offline
-build and an online query path (Algorithm~\ref{alg:seq}, Fig.~\ref{fig:seqflow}).
-
-\textbf{Offline build.} Every passage is embedded once by the encoder. An IVF index then
-trains $L=\mathtt{nlist}$ centroids $c_1,\ldots,c_L$ by $k$-means over the embeddings and
-appends each vector, with its document identifier, to the \emph{inverted list}
-$\ell_j$ of its nearest centroid. Each list therefore holds on average $N/L$ vectors that
-are close to each other in embedding space.
-
-\textbf{Online query path.} For every query four steps run in strict sequence
-(Algorithm~\ref{alg:seq}). \emph{Stage~1} embeds the question with the transformer.
-\emph{Stage~2} searches the index in two phases: the \emph{coarse} phase compares the query
-with all $L$ centroids and keeps the $n_\mathrm{probe}$ closest cells, $O(Ld)$ work on a
-small array that stays in cache; the \emph{scan} phase computes the inner product with every
-vector stored in those cells and keeps the best $k$ in a bounded min-heap,
-$O(n_\mathrm{probe}\,\tfrac{N}{L}\,d)$ work that streams the cells from main memory.
-\emph{Stage~3} orders the heap into a ranked list. \emph{Stage~4} rescores the candidates
-with BM25 term statistics and returns the final top-$k$. With $L=1{,}655$ and
-$n_\mathrm{probe}=16$ on \emph{trec-covid}, the scan touches about 1\% of the corpus,
-2.5\,MB of vectors per query.
-
-Measured on this machine, encoding dominates: 5.6\,ms of the 6.3\,ms spent per
-\emph{scifact} query (89\%) is Stage~1, which runs on the GPU, while Stages~2--4 take
-0.7\,ms on the CPU (Section~\ref{sec:pipespeedup}). Within Stage~2 the scan is the larger
-phase, 61\% of single-thread search time for IVF-Flat and 91\% for IVF-SQ8
-(Section~\ref{sec:strongscaling}).
-
-An \emph{exact} Flat index, which replaces Stage~2 by a scan of all $N$ vectors, is used
-as the ground truth that defines recall (Section~\ref{sec:metrics}).
-
-The sequential solution's limits are those of one address space and one core: memory grows
-as $O(Nd)$, every query's cost grows with $N$, and throughput is bounded by a single
-thread. These limits, not any deficiency in FAISS, motivate the parallel design.
-
-\begin{algorithm}[t]
-\caption{Sequential retrieval of a query micro-batch}
-\label{alg:seq}
-\small
-\begin{algorithmic}[1]
-\Require queries $q_1,\ldots,q_{n_q}$; encoder $E$; centroids $c_1,\ldots,c_L$; inverted
-  lists $\ell_1,\ldots,\ell_L$; $n_\mathrm{probe}$; $k$; BM25 statistics
-\Ensure ranked top-$k$ document identifiers for each query
-\For{$b \gets 1$ \textbf{to} $n_q$}
-  \State $v \gets E(q_b)/\lVert E(q_b)\rVert$ \Comment{Stage 1: encode}
-  \State $P \gets$ the $n_\mathrm{probe}$ indices $j$ with largest $\langle v, c_j\rangle$
-    \Comment{2a: coarse, $O(Ld)$}
-  \State $H \gets$ empty min-heap of capacity $k$
-  \For{\textbf{each} $j \in P$} \Comment{2b: scan, $O(n_\mathrm{probe}\frac{N}{L}d)$}
-    \For{\textbf{each} $(\mathit{id}, x) \in \ell_j$}
-      \State $s \gets \langle v, x\rangle$
-      \If{$|H| < k$ \textbf{or} $s > \min H$}
-        \State insert $(s,\mathit{id})$ into $H$, evicting $\min H$ if full
-      \EndIf
-    \EndFor
-  \EndFor
-  \State $R \gets H$ sorted by decreasing $s$ \Comment{Stage 3: order}
-  \State \textbf{output} $\textsc{BM25Rerank}(q_b, R)$ \Comment{Stage 4: rerank}
-\EndFor
-\end{algorithmic}
-\end{algorithm}
+The sequential solution, and the baseline for every speedup reported here, is a single FAISS
+index holding all $N$ vectors and queried by one thread (Fig.~\ref{fig:seqflow}). Offline,
+every passage is embedded once, and an IVF index trains $L=\mathtt{nlist}$ centroids by
+$k$-means and appends each vector to the inverted list of its nearest centroid. Online, four
+stages run in strict sequence for every query. Stage~1 encodes the question with the
+transformer. Stage~2 compares the query with all $L$ centroids (coarse phase, $O(Ld)$,
+cache-resident) and computes the inner product with every vector of the $n_\mathrm{probe}$
+closest lists, keeping the best $k$ in a bounded min-heap (scan phase,
+$O(n_\mathrm{probe}\tfrac{N}{L}d)$, streamed from main memory). Stage~3 sorts the heap into a
+ranked list, and Stage~4 rescores the candidates with BM25. With $L=1{,}655$ and
+$n_\mathrm{probe}=16$ on \emph{trec-covid}, the scan reads about 1\% of the corpus, 2.5\,MB
+per query. Encoding dominates the measured time (89\% of a \emph{scifact} query, on the GPU),
+and the scan is the larger part of Stage~2 (Section~\ref{sec:results}). An exact Flat index,
+which replaces Stage~2 by a scan of all $N$ vectors, defines recall. The sequential solution
+is bounded by one address space and one core: memory grows as $O(Nd)$ and throughput is
+limited to a single thread, which motivates the parallel design.
 
 \begin{figure}[t]
 \centering
@@ -292,7 +229,7 @@ thread. These limits, not any deficiency in FAISS, motivate the parallel design.
 \node[note] at ($(crs.east)+(0.15,0)$) {$O(Ld)$, cache-resident\\compute-bound};
 \node[note] at ($(scn.east)+(0.15,0)$) {$O(n_\mathrm{probe}\frac{N}{L}d)$, streams\\2.5\,MB/query from DRAM};
 \node[note] at ($(ord.east)+(0.15,0)$) {$O(k\log k)$};
-\node[note] at ($(rr.east)+(0.15,0)$) {pure Python; 0.6\,ms/query};
+\node[note] at ($(rr.east)+(0.15,0)$) {0.6\,ms/query};
 
 \node[off, left=1.05cm of crs, yshift=0.55cm] (corp) {corpus of $N$ passages};
 \node[off, below=0.32cm of corp] (emb) {encode all passages};
@@ -346,12 +283,10 @@ construction studied here, and the only one of the three that addresses the memo
 \emph{Replication} duplicates an index for throughput and availability without reducing
 per-index cost.
 
-Distributed implementations of the sharded pattern conventionally use MPI, with a collective
-broadcast distributing the query and a collective gather collecting candidates. Hybrid
-MPI\,+\,OpenMP is the standard HPC composition for such workloads. Task or pipeline
-parallelism is less commonly applied to retrieval; where the query path contains
-algorithmically unrelated stages they can be overlapped across successive requests, which
-Section~\ref{sec:taskdecomp} exploits.
+Distributed implementations of the sharded pattern conventionally use MPI collectives
+(broadcast of the query, gather of candidates), and hybrid MPI\,+\,OpenMP is the standard HPC
+composition; pipelining algorithmically unrelated stages across requests is less common in
+retrieval and is exploited in Section~\ref{sec:taskdecomp}.
 
 \subsection{Related work and state of the art}
 FAISS's system design targets billion-scale
@@ -363,14 +298,11 @@ effort~\cite{muennighoff2022mteb}. RAG~\cite{lewis2020rag} and dense passage
 retrieval~\cite{karpukhin2020dpr} supply the application context, and
 BM25~\cite{robertson2009bm25} the reranking stage.
 
-Commercial vector databases provide distributed retrieval as a managed service, but their
-sharding strategy, aggregation algorithm and failure semantics are not open to inspection.
-Openly reproducible work examining the \emph{correctness and measurement} properties of
-FAISS-native sharding is comparatively limited: the conditions under which partitioning is
-provably lossless, the distributed-program correctness issues arising in the coordination
-layer, and the ways a benchmark of such a system can measure something other than what it
-reports. Sections~\ref{sec:comm-mismatch} and~\ref{sec:correctness} address that
-gap.
+Beyond the managed services of Section~\ref{sec:existing}, openly reproducible work on the
+\emph{correctness and measurement} properties of FAISS-native sharding is limited: when
+partitioning is provably lossless, which protocol errors arise in the coordination layer, and
+how a benchmark can measure something other than what it reports.
+Sections~\ref{sec:comm-mismatch} and~\ref{sec:correctness} address that gap.
 
 \subsection{Background}
 \textbf{MPI}~\cite{gropp1999mpi} is a distributed-memory model in which independent
@@ -395,11 +327,11 @@ unrelated to dense vector search, which is what makes it useful as a pipeline st
 \section{Parallel Decomposition and Partitioning}\label{sec:decomposition}
 % =====================================================================
 The parallel design combines data and task parallelism at three nested levels
-(Table~\ref{tab:parallelism}); Fig.~\ref{fig:arch} shows how they map onto the system.
+; Fig.~\ref{fig:arch} shows how they map onto the system.
 
 \begin{enumerate}
   \item \textbf{Task parallelism across stages (the pipeline).} The query path of
-        Algorithm~\ref{alg:seq} is split into its four algorithmically different stages,
+        Fig.~\ref{fig:seqflow} is split into its four algorithmically different stages,
         each run by its own thread on the coordinator, so that different stages work on
         different query micro-batches at the same time (Section~\ref{sec:taskdecomp}).
   \item \textbf{Data parallelism across processes (MPI).} Inside Stage~2 the corpus is
@@ -477,7 +409,13 @@ dependency graph (Section~\ref{sec:tdg}) and task interaction graph
   {Task parallelism: rank 0, four distinct stages overlapped across successive query batches};
 \end{tikzpicture}%
 }
-\caption{Sharded FAISS retrieval architecture. The offline build embeds the corpus, partitions it by a stable hash of document identifier, and populates $S$ shard indexes. At query time the coordinator (rank~0) runs four algorithmically distinct stages on separate threads, while ranks $1\ldots S$ each run the identical ANN search over a disjoint shard. Stage~2 exchanges one MPI collective round-trip per query batch: the query matrix is broadcast to every rank and the shard-local top-$M$ candidate lists are gathered back. The teal plane is data parallelism (one routine, many partitions); the blue spine is task parallelism (many routines, overlapped across successive batches); Thread-1 to Thread-3 are the coordinator threads of Section~\ref{sec:taskdecomp}. The driver can give each shard rank several OpenMP threads (\texttt{--omp-threads}), but the measured pipeline runs on the reference machine used one thread in every rank: their launch script sets \texttt{OMP\_NUM\_THREADS=1} for all processes to protect those that load both torch and FAISS, which each bundle an OpenMP runtime on macOS (Section~\ref{sec:hybrid}; Table~\ref{tab:levels} lists the levels each experiment exercises).}
+\caption{Sharded FAISS retrieval architecture. The offline build embeds the corpus,
+partitions it by a stable hash of document identifier and populates $S$ shard indexes. At
+query time the coordinator (rank~0) runs the four stages on separate threads (task
+parallelism), while ranks $1\ldots S$ run the identical ANN search over disjoint shards (data
+parallelism), each with an OpenMP pool. Stage~2 exchanges one MPI round trip per micro-batch:
+the query matrix is broadcast and the shard-local top-$M$ lists are gathered.
+Table~\ref{tab:levels} lists the levels each experiment exercises.}
 \label{fig:arch}
 \end{figure*}
 
@@ -527,7 +465,7 @@ Two decompositions of Stage~2 are implemented.
 
 \textbf{Independent shard indexes} (the serving drivers). Each shard trains its own IVF
 quantizer on its partition, with the cell count clamped to the shard size, and runs the full
-Stage~2 of Algorithm~\ref{alg:seq} with a fixed $n_\mathrm{probe}$. This is the simplest
+Stage~2 of Fig.~\ref{fig:seqflow} with a fixed $n_\mathrm{probe}$. This is the simplest
 construction, but the fraction of each shard examined grows with $S$
 (Section~\ref{sec:confound}), so neither the work nor the result is constant across shard
 counts.
@@ -545,61 +483,36 @@ plus centroid slice $i$. Per micro-batch:
         top-$k$ (data-parallel scan);
   \item the local top-$k$ lists are gathered on rank~0 (\texttt{Gather}) and merged.
 \end{enumerate}
-Both compute phases are divided exactly by $r$, so the total work is the same for every
-rank count. The scores returned are also identical to those of the sequential search: the
-global top $n_\mathrm{probe}$ cells are the top $n_\mathrm{probe}$ of the union of the
-per-slice top $n_\mathrm{probe}$ (the associativity argument of
-Section~\ref{sec:aggregation}); every document lives in exactly one rank's lists, so the
-union of the rank-local scans over the chosen cells is exactly the sequential scan; and the
-final merge is exact. Where several documents tie at the top-$k$ boundary, which of them is
-returned can depend on $r$ (Section~\ref{sec:correctness-algo}). All speedups in
-Section~\ref{sec:strongscaling} use this decomposition. Two simpler alternatives were
-measured and rejected: independent quantizers with $L/r$ cells probed $n_\mathrm{probe}/r$
-times keep the work constant but lose recall (0.95 at $r=1$ to 0.80 at $r=8$), and
-replicating the full quantizer on every rank keeps the result but multiplies the coarse
-phase, 39\% of sequential IVF-Flat search time, by $r$.
-
-In both decompositions the search is issued as one batched call per micro-batch rather than
-$n_q$ separate calls, which is what gives the OpenMP threads of Level~3 queries to split.
+Both compute phases are divided exactly by $r$, so the total work does not depend on the rank
+count, and the returned scores equal those of the sequential search: the global
+top-$n_\mathrm{probe}$ cells are the top-$n_\mathrm{probe}$ of the per-slice candidates (the
+associativity argument of Section~\ref{sec:aggregation}), and every document lives in exactly
+one rank's lists. All speedups in Section~\ref{sec:strongscaling} use this decomposition. Two
+alternatives were measured and rejected: independent per-rank quantizers with $L/r$ cells and
+$n_\mathrm{probe}/r$ probes keep the work constant but reduce recall from 0.95 at $r=1$ to 0.80
+at $r=8$, and replicating the full quantizer on every rank multiplies the coarse phase, 39\%
+of sequential IVF-Flat search time, by $r$. In both implemented decompositions the search is
+issued as one batched call per micro-batch, which gives the OpenMP threads of Level~3 queries
+to split.
 
 \subsection{Task decomposition: the four-stage pipeline}\label{sec:taskdecomp}
-\textbf{Task parallelism is implemented, and it is the pipeline.} The query path contains
-four algorithmically unrelated stages: \textbf{encode} (transformer inference: dense matrix
-multiplication and attention), \textbf{search} (IVF traversal: centroid comparison then
-distance computation), \textbf{merge} (heap-based selection over ranked lists), and
-\textbf{rerank} (BM25 lexical scoring: sparse accumulation over term-frequency and
-inverse-document-frequency weights). They differ in data structure, arithmetic and memory
-access pattern. Within one micro-batch they are strictly dependent, but successive
-micro-batches are independent, so different stages can execute concurrently on
-\emph{different} micro-batches: while $B_i$ is searched, $B_{i+1}$ is encoded and $B_{i-1}$
-merged and reranked (Fig.~\ref{fig:pipeline}).
+Task parallelism is implemented as a pipeline. The four stages are algorithmically
+unrelated: encode (dense transformer inference), search (IVF traversal), merge (heap
+selection) and rerank (sparse BM25 scoring). Within one micro-batch they are strictly
+dependent; across micro-batches they are independent, so while $B_i$ is searched, $B_{i+1}$
+is encoded and $B_{i-1}$ merged and reranked (Fig.~\ref{fig:pipeline}). Each stage runs on
+its own coordinator thread: Thread-1 encodes, Thread-2 runs Stage~2 (FAISS calls in
+standalone mode, the MPI collectives in MPI mode) and Thread-3 merges and reranks. Bounded
+FIFO queues of depth three connect the threads and provide backpressure. Because merge and
+rerank share Thread-3, the realised concurrency is three-way. Stage~2 is itself data-parallel
+(Levels~2 and~3), so the system is a pipeline whose search stage is a data-parallel farm.
 
-\textbf{Implementation.} Each stage is a Python thread on the coordinator: Thread-1 encodes;
-Thread-2 runs Stage~2 (in standalone mode it calls FAISS on every shard, in MPI mode it is
-the main thread, which issues the collectives while the shard ranks search); Thread-3 merges
-and reranks. The threads are connected by bounded FIFO queues of depth three: a full queue
-blocks its producer, which gives backpressure and bounds memory, and a sentinel value
-propagates termination. Merge and rerank share Thread-3, so the steady state has three
-stages active at any instant rather than four: the pipeline is four-stage in its
-decomposition and three-way in the concurrency it realises.
-
-\textbf{How it combines with data parallelism.} Stage~2 is itself data-parallel over ranks
-and threads (Levels~2 and~3), so the system is a pipeline whose search stage is a
-data-parallel farm. The pipeline overlaps the GPU-resident encoder with the CPU-resident,
-data-parallel search and with the Python-resident merge and rerank.
-
-\textbf{When threads can overlap.} The coordinator's threads share one Python interpreter,
-whose global interpreter lock (GIL) lets only one thread execute Python bytecode at a time.
-The lock is released inside torch kernels and while waiting for the GPU, inside FAISS
-search, and inside blocking MPI calls; it is held during BM25 scoring, heap merging and
-message pickling. Stage~1 can therefore overlap Stages~2--4, but two Python-heavy sections
-cannot overlap each other, and they slow each other down when they compete for the lock.
-
-\textbf{What the pipeline can gain.} At steady state one micro-batch leaves the pipeline per
-slowest-stage time, so the speedup over running the same stages one after another is bounded
-by $\sum_i t_i / \max_i t_i$. The implementation has a \texttt{--schedule sequential} mode
-that runs the identical stage code in program order on one thread; the pipeline speedup is
-measured against it (Section~\ref{sec:pipespeedup}).
+Concurrent execution is limited by the Python global interpreter lock (GIL), which torch,
+FAISS and blocking MPI calls release but BM25 scoring, merging and message pickling hold. At
+steady state one micro-batch completes per slowest-stage time, so the speedup over executing
+the same stages in sequence is bounded by $\sum_i t_i/\max_i t_i$. The driver provides a
+\texttt{--schedule sequential} mode that runs the identical stage code in program order, and
+the pipeline speedup is measured against it (Section~\ref{sec:pipespeedup}).
 
 \begin{figure}[t]
 \centering
@@ -646,39 +559,21 @@ The drawing assumes equal stage times; measured stage times are far from equal
 \label{fig:pipeline}
 \end{figure}
 
-\textbf{Multi-tenant operation.} The input the pipeline exploits is a continuous stream of
-independent queries, which is the normal load of a deployed retrieval service. The
-evaluation drives that stream from a single process rather than from concurrent clients, so
-multi-tenant throughput is reported as design rationale (Section~\ref{sec:limitations})
-while the pipeline speedup itself is measured directly.
-
 \subsection{Task-dependency graph}\label{sec:tdg}
 Fig.~\ref{fig:tdg} gives the task-dependency graph (TDG)~\cite{grama2003introduction} of the
-query path with the two-phase search on $r$ ranks: nodes are tasks, solid edges are data
-dependences. Two micro-batches are drawn. Within a batch the graph is a chain of
-stages that fans out to $r$ independent tasks twice (coarse and scan) and fans back in at
-the allgather and the gather. Between batches there is \emph{no} data edge; the dashed edges
-only record that consecutive batches use the same thread. That absence is what makes the
-pipeline legal, and the fan-outs are what make Stage~2 data-parallel.
-
-With measured task weights the graph explains both results of this report:
-
-\textbf{Serving path} (\emph{scifact}, $n_q=16$, $S=4$, sequential stage times): encode
-89.4\,ms, Stage~2 1.4\,ms in total, merge 0.45\,ms, rerank 9.0\,ms per batch. The total
-work is $W=100.3$\,ms and the critical path of one batch is
-$89.4 + 1.4/4 + 0.45 + 9.0 = 99.2$\,ms, an average degree of concurrency $W/\mathrm{CP} =
-1.01$. Pipelining many batches shortens the critical path per batch to the encode chain,
-raising the average concurrency to $W/w(E) = 1.12$, which is exactly the pipeline bound of
-Section~\ref{sec:taskdecomp}. The maximum degree of concurrency is $r+2$ (all ranks in
-Stage~2 plus the encode and merge threads), but the encode chain is so heavy that this
-concurrency is almost never used.
-
-\textbf{Retrieval kernel} (\emph{trec-covid}, IVF-SQ8, $n_q=120$): coarse 4.2\,ms and scan
-42.8\,ms per batch on one thread, merge 0.06\,ms. The critical path with $r$ ranks is
-$(4.2 + 42.8)/r$ plus communication and merge, so the average degree of concurrency is close
-to $r$ (9.9 at $r=10$ before communication). The kernel's graph therefore admits near-linear
-speedup; Section~\ref{sec:strongscaling} shows which hardware resources keep the measured
-speedup below it.
+query path with the two-phase search on $r$ ranks: nodes are tasks and solid edges are data
+dependences. Within a micro-batch the chain fans out to $r$ independent tasks twice (coarse
+and scan) and fans back in at the allgather and the gather; between micro-batches there is no
+data edge, which is what permits pipelining. With the measured weights of the serving path
+(\emph{scifact}, $n_q=16$, $S=4$, sequential run), encode 89.4\,ms, Stage~2 1.4\,ms, merge
+0.45\,ms and rerank 9.0\,ms per batch, the total work is $W=100.3$\,ms and the critical path
+$89.4+1.4/4+0.45+9.0=99.2$\,ms, an average degree of concurrency of 1.01. Pipelining many
+batches reduces the per-batch critical path to the encode chain and raises the average
+concurrency to $W/w(E)=1.12$, the pipeline bound. For the retrieval kernel
+(\emph{trec-covid}, IVF-SQ8, $n_q=120$), the coarse (4.2\,ms) and scan (42.8\,ms) tasks of a
+batch divide by $r$, so the average degree of concurrency approaches $r$. The decomposition
+therefore admits near-linear speedup for the kernel but not for the encoder-dominated serving
+path.
 
 \begin{figure}[t]
 \centering
@@ -750,29 +645,17 @@ while batch $i+1$ is (task parallelism).}
 
 \subsection{Task-interaction graph}\label{sec:tig}
 Fig.~\ref{fig:tig} gives the task-interaction graph (TIG)~\cite{grama2003introduction}:
-nodes are the processes and threads, edges are the data they exchange per micro-batch.
-Interaction is \emph{static and regular}: the same pattern repeats for every batch and is
-known before execution, so no load balancing or dynamic scheduling is needed.
-
-\emph{Between ranks} (distributed memory) the pattern is one-to-all and all-to-one around
-rank~0: a broadcast of the $n_q\times d$ query matrix (24.6\,KB for the serving pipeline's
-$n_q=16$, 184\,KB for the kernel's $n_q=120$) and a gather of $n_q$ candidate lists per
-shard (12 bytes per candidate: 9.6\,KB per shard for $M=50$, 14.4\,KB per rank for the
-kernel's $M=k=10$). The two-phase kernel adds one all-to-all exchange, the allgather of
-$n_q\times n_\mathrm{probe}$ cell candidates (23\,KB per rank). \emph{Inside the coordinator}
-(shared memory) the stage threads interact only through the two queues, which pass
-references to arrays rather than copies. \emph{Inside a shard rank} the OpenMP threads do
-not interact at all during the search: they read the same index and write disjoint rows of
-the output, so the only synchronization is the barrier that closes the parallel region.
-
-These volumes are small next to the computation. In the pure-MPI kernel at $r=8$, rank~0
-scans for 8.1\,ms per batch with IVF-SQ8 and 3.8\,ms with IVF-Flat, against a few hundred
-kilobytes exchanged through shared memory. An even eighth of the one-thread scan would be
-5.3 and 0.8\,ms; the excess ($1.5\times$ and $4.7\times$) is a property of the shared
-hardware, efficiency-core placement and, for the uncompressed index, the memory bandwidth
-all ranks draw on (Section~\ref{sec:limits}), not of the data exchanged. The collectives'
-measured cost is therefore attributed to \emph{waiting for the slowest rank} rather than
-to data movement (Section~\ref{sec:strongscaling}).
+nodes are processes and threads, and edges are the data exchanged per micro-batch. Whereas
+the TDG orders computations, the TIG shows communication. The interaction is static and
+regular. Between ranks it is one-to-all and all-to-one around rank~0: a broadcast of the
+$n_q\times d$ query matrix (24.6\,KB at $n_q=16$, 184\,KB at $n_q=120$) and a gather of $n_q$
+candidate lists of 12-byte entries per shard (9.6\,KB for $M=50$; 14.4\,KB per rank for
+$M=k=10$); the two-phase kernel adds an allgather of $n_q\times n_\mathrm{probe}$ cell
+candidates (23\,KB per rank). Inside the coordinator the threads interact only through the
+queues; inside a shard rank the OpenMP threads read the shared index and write disjoint output
+rows, synchronising only at the end of the parallel region. These volumes are small compared
+with the computation, so the measured cost of the collectives is dominated by waiting for the
+slowest rank (Section~\ref{sec:strongscaling}).
 
 \begin{figure}[t]
 \centering
@@ -823,98 +706,44 @@ to data movement (Section~\ref{sec:strongscaling}).
   {Allgather\\of cells\\(two-phase\\kernel)};
 \end{tikzpicture}%
 }
-\caption{Task-interaction graph for one micro-batch. Teal: MPI messages between processes
-(distributed memory). Arrows inside rank~0: queues between the pipeline threads (shared
-memory). The OpenMP threads inside a shard rank have no edges: they share the read-only
-index and write disjoint output rows. Dashed violet: the extra all-to-all exchange of the
-two-phase kernel, in which rank~0 also owns a shard. The graph shows $t$ threads per rank
-as the code supports them; multi-threaded ranks were measured in the scaling kernel, while
-the measured serving runs on the reference machine used $t=1$ (Table~\ref{tab:levels}).}
+\caption{Task-interaction graph for one micro-batch. Teal: MPI messages between processes.
+Arrows inside rank~0: queues between the pipeline threads (shared memory). The OpenMP threads
+inside a shard rank exchange no data. Dashed violet: the allgather of the two-phase kernel,
+in which rank~0 also owns a shard. The measured serving runs used $t=1$
+(Table~\ref{tab:levels}).}
 \label{fig:tig}
 \end{figure}
 
 \subsection{Combining inter- and intra-process parallelism}\label{sec:hybrid}
-\textbf{Between processes: MPI.} Ranks are separate operating-system processes with private
-address spaces (Open MPI 5.0.9 through \texttt{mpi4py}); they cooperate only through the
-messages of Fig.~\ref{fig:tig}. The kernel uses the buffer-based collectives
-(\texttt{Bcast}, \texttt{Allgather}, \texttt{Gather} on NumPy arrays), which move raw memory
-without serialisation; the serving pipeline uses the pickle-based object collectives.
+\textbf{MPI processes.} Ranks are operating-system processes with private address spaces
+(Open MPI 5.0.9 through \texttt{mpi4py}) that cooperate only through the messages of
+Fig.~\ref{fig:tig}. Each shard rank holds one corpus partition; in the serving path rank~0
+encodes, merges and reranks, and in the scaling kernel it also owns a shard. The kernel uses
+buffer-based collectives on NumPy arrays, the serving pipeline pickle-based object
+collectives.
 
-\textbf{Inside a process: three kinds of threads}, each with a different job.
+\textbf{OpenMP threads inside each rank.} Each rank sizes the FAISS OpenMP pool with
+\texttt{faiss.omp\_set\_num\_threads($t$)}. For a micro-batch of $n_q$ queries the IVF search
+opens one parallel region and splits the queries into $t$ contiguous blocks; each thread
+performs the coarse and scan phases for its queries with private heaps, reading the shared
+index without locks. A single-query call therefore leaves the threads idle, and the kernel
+uses $n_q=120$, which divides evenly by every tested $t$. In the two-phase kernel both the
+slice-local coarse search and the list scan (\texttt{search\_preassigned} with
+\texttt{parallel\_mode}~3) are parallelised in this way. For batches above 20 queries FAISS
+otherwise delegates distance computation to BLAS (Basic Linear Algebra Subprograms), which on
+macOS runs on the shared AMX matrix unit outside OpenMP control; the kernel disables this path
+so that all distance computation runs on the cores whose number is varied.
 
-\emph{(1) OpenMP threads inside FAISS: data parallelism over queries, in every shard rank.}
-Each rank sizes its pool with \texttt{faiss.omp\_set\_num\_threads($t$)}. When a micro-batch
-of $n_q$ queries reaches FAISS, the IVF search opens one OpenMP parallel region and splits
-the $n_q$ queries into $t$ contiguous blocks; thread $\tau$ runs the coarse and scan phases
-of Algorithm~\ref{alg:seq} for its $n_q/t$ queries, with a private heap per query, reading
-the shared index without locks. The only synchronization is the implicit barrier at the end
-of the region. This is why batching matters: a single-query call gives the threads nothing
-to split. The kernel uses $n_q=120$, which divides evenly by every tested thread count
-(1--6, 8, 10), so the static split is balanced. In the two-phase kernel the coarse search
-over a centroid slice and the list scan (\texttt{search\_preassigned}, run with FAISS's
-\texttt{parallel\_mode}~3 so it splits queries itself) are parallelised in the same way.
-For batches above 20 queries FAISS normally hands distance computation to BLAS, which on
-macOS is Apple Accelerate running on the shared AMX matrix unit, outside OpenMP's control;
-the kernel disables that path so that every distance computation runs on the cores whose
-number is being varied (it is also faster here: 0.094\,s against 0.125\,s for 2{,}048
-IVF-Flat queries on one thread).
-
-\emph{(2) Python threads on the coordinator: task parallelism over stages.} The three
-pipeline threads of Section~\ref{sec:taskdecomp}, subject to the GIL. \texttt{mpi4py}
-initialises MPI with \texttt{MPI\_THREAD\_MULTIPLE}, but only the main thread issues MPI
-calls (the ``funneled'' pattern), so the MPI library is never entered by two threads at once.
-
-\emph{(3) The encoder's device.} \texttt{sentence-transformers} places the model on the Apple
-GPU (Metal Performance Shaders) when one is present, so Stage~1's matrix products run on
-GPU cores and Thread-1 only launches kernels and waits for their results. On the CPU torch
-would use its own OpenMP pool, which reaches only $1.8\times$ at ten threads on this machine
-(8.4 to 4.6\,ms per query).
-
-\textbf{Composition and its constraints.} A hybrid run starts $r$ ranks with $t$ OpenMP
-threads each, $r\cdot t \le 10$ cores, so no configuration oversubscribes the machine.
-Thread placement is left to the operating system (\texttt{--bind-to none}): macOS does not
-support binding, and the scheduler moves threads between performance and efficiency cores.
-torch and the FAISS wheel each ship their own OpenMP runtime, and a process that loads both
-livelocks or crashes with more than one OpenMP thread (artifact failure log, \texttt{docs/failures.md}, F2 and F4).
-Processes that load torch (the standalone driver and the MPI coordinator) therefore run
-with \texttt{OMP\_NUM\_THREADS=1}, and multi-threaded FAISS is possible only in shard ranks,
-which never load torch. The hybrid configuration is thus not only a performance choice but
-the configuration that makes intra-rank threading usable at all.
-\begin{table}[t]
-\centering
-\footnotesize
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{llll}
-\toprule
-Level / kind & Mechanism & Location & Unit split \\
-\midrule
-1. Task $\parallel$          & 4-stage pipeline, threads + queues    & coordinator          & micro-batch \\
-2. Data $\parallel$, inter-process & same search, disjoint partition & MPI ranks            & shard \\
-3. Data $\parallel$, intra-process & OpenMP over queries of a batch  & FAISS in each rank   & query \\
-Device $\parallel$           & transformer on the GPU (MPS)          & coordinator, Stage 1 & tensor \\
-Data $\parallel$, offline    & same index build per partition        & \texttt{ThreadPoolExecutor} & shard \\
-Data $\parallel$, merge      & two-level thread-pool merge           & coordinator, Stage 3 & candidate lists \\
-\bottomrule
-\end{tabular}}
-\caption{Parallelism taxonomy. Levels 1--3 are the nested levels of the query path;
-\emph{data} parallelism runs the same algorithm on different data, \emph{task} parallelism
-runs different algorithms concurrently on different micro-batches.}
-\label{tab:parallelism}
-\end{table}
-
-Running four copies of the same search would be more data parallelism; the algorithmic
-heterogeneity of the four stages is what makes Level~1 task parallelism.
-
-\textbf{Which levels each experiment exercises.} The design nests three levels, but each
-experiment runs the subset it measures (Table~\ref{tab:levels}). The pipeline-speedup runs
-search the shards with one thread per rank, because their launch script exports
-\texttt{OMP\_NUM\_THREADS=1} to every process; standalone, the search thread visits the
-shards one after another, and the driver uses a thread pool for them only when the
-straggler timeout is enabled. The strong-scaling kernel runs ranks $\times$ threads without
-the pipeline. All three levels ran together only in the transport comparison, a single run
-per condition inside Linux containers with two OpenMP threads per rank, which was designed
-to isolate the transport rather than to measure the combined speedup; no measurement on the
-reference machine combines them.
+\textbf{Interaction of the two levels.} The coordinator's pipeline uses Python threads, and
+only its main thread issues MPI calls (funneled use of \texttt{MPI\_THREAD\_MULTIPLE}); the
+encoder runs on the GPU through Metal Performance Shaders. A hybrid run starts $r$ ranks with
+$t$ threads each, $r\cdot t\le 10$, with thread placement left to the operating system
+(\texttt{--bind-to none}). Because torch and the FAISS wheel each ship an OpenMP runtime and a
+process that loads both fails with more than one thread, processes that encode run FAISS
+single-threaded, and multi-threaded search is confined to shard ranks. Table~\ref{tab:levels}
+lists the levels each experiment exercises: the strong-scaling kernel measures ranks $\times$
+threads without the pipeline, the pipeline runs use one thread per rank, and only the
+containerised transport comparison combines all three levels, in a single run per condition.
 
 \begin{table}[t]
 \centering
@@ -925,11 +754,12 @@ reference machine combines them.
 \toprule
 Experiment & L1 & L2 & L3 & Driver script \\
 \midrule
-Strong scaling (E09)  & --  & 1--10       & 1--10 & \texttt{run\_scaling\_sweep.sh} \\
+Strong scaling       & --  & 1--10       & 1--10 & \texttt{run\_scaling\_sweep.sh} \\
 Pipeline speedup      & yes & 0 or 4{+}1 & 1     & \texttt{run\_pipeline\_speedup.sh} \\
-Shard sweep (E08)     & --  & 0           & 1     & \texttt{run\_shard\_sweep\_repeated.sh} \\
+Shard sweep          & --  & 0           & 1     & \texttt{run\_shard\_sweep\_repeated.sh} \\
 Transport comparison  & yes & 4{+}1       & 2     & \texttt{docker\_mpi\_sim.sh} \\
-Bandwidth probe (E10) & --  & 1--10       & 1     & \texttt{probe\_bandwidth.py} \\
+Container simulation & --  & 1--4        & 1--2  & \texttt{run\_scaling\_docker.sh} \\
+Bandwidth probe      & --  & 1--10       & 1     & \texttt{probe\_bandwidth.py} \\
 \bottomrule
 \end{tabular}}
 \caption{Parallelism levels exercised by each measured experiment. L1: pipeline (task
@@ -954,27 +784,19 @@ Each micro-batch follows a round trip: the coordinator broadcasts $n_q$ and then
 matrix $q \in \mathbb{R}^{n_q \times d}$ (fan-out); each shard searches and forms $n_q$
 candidate lists of length $M$; each shard returns its lists (fan-in).
 
-The strong-scaling kernel (Section~\ref{sec:searchdecomp}) is SPMD instead: all $r$ ranks
-own a shard, rank~0 additionally broadcasts and merges, and each micro-batch performs
+The strong-scaling kernel (Section~\ref{sec:searchdecomp}) is Single-Program Multiple-Data (SPMD) instead: all $r$ ranks own a shard, rank~0 additionally broadcasts and merges, and each micro-batch performs
 \texttt{Bcast}, \texttt{Allgather} and \texttt{Gather} in that order on every rank, so the
 collective sequence is identical across ranks by construction.
 
 \subsection{Volume, overhead and synchronization}
-Per batch, fan-out transfers $O(n_q \cdot d)$ floats and fan-in $O(S \cdot n_q \cdot M)$
-identifier/score pairs. Two consequences follow. Fan-in volume grows linearly in $S$ while
-useful output remains $k$ results per query. This is the central tension of the design, and why
-$M$ is a tunable parameter rather than a constant, since it trades recall directly against
-communication and merge cost. Because every shard ranks its candidates by the same score as
-the merge, a shard's $(k{+}1)$-th candidate can never enter the global top-$k$: $M>k$ only
-matters to a later stage that consumes a larger pool. The serving pipeline reranks the
-merged top-$k$, so its $M=50$ multiplies fan-in volume by five without changing the result;
-the strong-scaling kernel uses $M=k$. With $d = 384$, neither direction is large at the
-scales tested: in the sequential MPI runs of Table~\ref{tab:pipespeedup} broadcast and gather,
-the latter including the wait for the shard search itself, together cost 0.08\,ms per query
-(1.3\,ms per 16-query batch). Communication is therefore not a dominant cost under the tested
-single-host configuration, with $S \le 4$ and small messages. This does not imply it would
-remain negligible on a multi-node or wide-area deployment, where per-round-trip latency rather
-than volume would dominate.
+Per batch, fan-out transfers $O(n_q d)$ floats and fan-in $O(S n_q M)$ identifier/score pairs,
+so fan-in grows linearly in $S$ while the useful output stays $k$ results per query. Because
+every shard ranks its candidates by the same score as the merge, a shard's $(k{+}1)$-th
+candidate cannot enter the global top-$k$: the serving pipeline's $M=50$ multiplies fan-in
+fivefold without changing the result, and the scaling kernel uses $M=k$. In the sequential MPI
+runs, broadcast and gather, including the wait for the shard search, cost 0.08\,ms per query,
+so communication is not dominant for $S\le4$ on a single host; this does not extend to
+multi-node deployments, where round-trip latency would dominate.
 
 Collective operations synchronize implicitly: the gather completes only when every shard has
 responded, so each query's latency is set by the slowest. An optional straggler-timeout path
@@ -1000,13 +822,6 @@ does not buffer eagerly is free to deadlock. Correctness here rests on the stand
 than on observed behaviour. Validating this path requires
 multi-process \texttt{mpirun}; the threads-only standalone mode contains no MPI calls and
 cannot exercise it.
-
-\subsection{Communication and computation interaction}
-The pipeline is designed so communication overlaps computation. While the MPI thread is
-blocked in a collective for $B_i$, the encoder thread computes embeddings for $B_{i+1}$ and
-the merge thread aggregates $B_{i-1}$, so communication latency can be hidden behind useful
-work. Section~\ref{sec:pipespeedup} measures how much of that overlap turns into speedup;
-on this machine little does, because the encoder, not communication, sets the pace.
 
 % =====================================================================
 \section{Aggregation}\label{sec:aggregation}
@@ -1106,12 +921,10 @@ deterministic tie-breaking assumed above, the merged output is therefore indepen
 which makes thread count a performance parameter only. This is asserted by test: the merged
 result must be identical for every $T$.
 
-The heap merge runs once per query in the interpreter, which is cheap next to encoding but
-becomes a serial bottleneck on rank~0 once search itself is parallel: with $M=50$ candidates
-per shard, merging takes 0.095\,s of a 0.255\,s kernel pass at $r=8$. The kernel therefore
-merges a whole micro-batch at once with a vectorised sort over the $(n_q, r\cdot M)$
-candidate matrix, ordering by score and breaking ties by identifier; a test asserts that it
-returns the same lists as the heap merge.
+The heap merge runs once per query in the interpreter and becomes a serial bottleneck on
+rank~0 once search is parallel (0.095\,s of a 0.255\,s kernel pass at $r=8$ with $M=50$); the
+scaling kernel therefore merges each micro-batch with one vectorised sort, verified by test to
+return the same lists as the heap merge.
 
 BM25 reranking then rescores the merged candidates. Its two costs scale differently and are
 easily conflated: query-time scoring scales with the number of retrieved candidates
@@ -1125,7 +938,7 @@ compensate for index error.
 % =====================================================================
 \section{Mapping}\label{sec:mapping}
 % =====================================================================
-We distinguish the resources involved, since the terms are easily conflated: a \emph{shard}
+The resources involved are distinguished, since the terms are easily conflated: a \emph{shard}
 is a logical corpus partition, a \emph{rank} an MPI process, a \emph{thread} a unit of
 execution sharing an address space, a \emph{core} a physical execution unit, and a
 \emph{node} a machine.
@@ -1135,34 +948,18 @@ as coordinator, so $S=4$ requires five ranks. In the strong-scaling kernel every
 shard, so $r$ ranks are $r$ search workers and $p=r\cdot t$ counts every processing
 element that searches.
 
-\textbf{Ranks to containers and hosts.} Two topologies are evaluated. In the first, all
-$S{+}1$ ranks run inside one container and communicate through shared memory. In the second,
-each rank runs in its own container, so a container functions as a \emph{logical node}: it has
-its own hostname, network namespace and process namespace, shares no address space with the
-other ranks, and communicates only over TCP across a private virtual network. Rank placement
-is verified: the launcher reports rank~0 on the coordinator container
-and ranks $1\ldots S$ on \texttt{shard-1}\ldots\texttt{shard-4}.
+\textbf{Ranks to containers and hosts.} Two topologies are evaluated: all $S{+}1$ ranks in one
+container communicating through shared memory, and one container per rank communicating only
+over TCP, so that each container acts as a logical node with its own namespaces; the second
+is also used for the container simulation of the scaling kernel. Both run on
+one physical host and share its kernel, memory and loopback network, so neither supports a
+claim about multi-node scaling (Section~\ref{sec:transport}).
 
-The second topology exercises the distributed-memory model more completely, since no
-shared-memory path exists between ranks. \emph{Both topologies nonetheless run on a single
-physical host.} The containers share one kernel, one memory system and a loopback network, so
-inter-rank latency is not network latency and neither topology supports a claim about
-multi-node scaling. Section~\ref{sec:transport} reports what the transport change does
-measure, and Section~\ref{sec:comm-mismatch} explains why the distinction between the two
-matters for correctness rather than for performance.
-
-\textbf{Threads within ranks.} The coordinator runs three threads (Thread-1 encodes,
-Thread-2, the main thread in MPI mode, performs the collectives, Thread-3 merges and
-reranks), decoupled by bounded queues of depth 3, which absorb jitter while bounding memory
-and providing backpressure. Each shard rank runs FAISS's OpenMP pool of $t$ threads
-(Section~\ref{sec:hybrid}).
-
-\textbf{Threads to cores.} The machine has ten cores of two kinds, four performance (P) and
-six efficiency (E) cores. Strong-scaling configurations keep $r\cdot t \le 10$, so threads
-never outnumber cores; the serving runs with $S{+}1$ ranks use \texttt{--oversubscribe}.
-Binding is not available on macOS, so all runs use \texttt{--bind-to none} and the
-operating system decides which threads land on P- and E-cores. That placement is not
-controlled, and Section~\ref{sec:strongscaling} shows its effect on the speedup curves.
+\textbf{Threads to cores.} The test platform has four performance (P) and six efficiency (E)
+cores. Strong-scaling configurations keep $r\cdot t\le10$; serving runs with $S{+}1$ ranks use
+\texttt{--oversubscribe}. Thread binding is unavailable on macOS, so the operating system places
+threads on P- and E-cores, an uncontrolled factor whose effect is visible in
+Section~\ref{sec:strongscaling}.
 
 % =====================================================================
 \section{Implementation}\label{sec:implementation}
@@ -1178,7 +975,7 @@ topology with role assignment and rank-count validation, and stage-timing instru
 shard-local search returns the caller's original document identifiers rather than
 shard-internal row offsets. Without it, cross-shard merging would compare identifiers meaning
 different things on different shards, producing plausible but incorrect results with no error
-raised. It is a one-line decision that is easy to omit and silent when omitted.
+raised. 
 
 \textbf{Implemented optimisations.} Four choices in the implementation depart from the most
 direct formulation of the pipeline. Aggregation uses the two-level thread-pool merge of
@@ -1187,33 +984,30 @@ single batched $(n_q, d)$ call rather than $n_q$ per-query calls, which engages 
 pool once per batch instead of leaving it idle. \texttt{nlist} clamping preserves a trainable
 quantiser on small shards (Section~\ref{sec:correctness-algo}). Bounded inter-stage queues
 decouple the stages so transient slowness in one does not immediately stall its neighbours.
+Three further revisions followed from the measurements: the two-phase search replaced
+independent per-rank quantizers that lost recall (Section~\ref{sec:searchdecomp}), a vectorised
+batch merge replaced the per-query heap merge on rank~0 when it became a serial bottleneck
+(Section~\ref{sec:aggregation}), and returning $M=k$ candidates per shard cut fan-in fivefold
+(Section~\ref{sec:communication}).
 
-\textbf{Benchmark drivers.} \texttt{run\_bench\_mpi.py} runs the four-stage serving
-path in standalone or MPI mode with \texttt{--schedule pipelined} or \texttt{sequential};
-both schedules call the same stage functions, load and warm the encoder before the timer
-starts, and compute recall against the exact index only after it stops.
-\texttt{run\_scaling.py} is the strong-scaling kernel: the two-phase distributed IVF
-search of Section~\ref{sec:searchdecomp} over pre-encoded queries, launched by
-\texttt{run\_scaling\_sweep.sh} as $r$ ranks $\times$ $t$ threads. It imports no
-encoder, so torch never enters its processes, trains one quantizer per index type and caches
-the per-rank shards, times one warm-up pass and five measured passes, and records per-phase
-and per-rank times. \texttt{probe\_bandwidth.py} measures the machine's aggregate memory
-bandwidth with the same FAISS kernel.
+\textbf{Benchmark drivers.} \texttt{run\_bench\_mpi.py} runs the serving path in standalone
+or MPI mode with a pipelined or sequential schedule, warming the encoder before timing and
+computing recall after the timer stops. \texttt{run\_scaling.py} implements the two-phase
+kernel over pre-encoded queries, launched as $r$ ranks $\times$ $t$ threads; it times one
+warm-up pass and five measured passes and records per-phase and per-rank times.
+\texttt{probe\_bandwidth.py} measures aggregate memory bandwidth with the same FAISS kernel.
 
-\textbf{Configuration and workflow.} Parameters are expressed as configuration dataclasses
-settable from the command line or YAML. The workflow is: ingest a BEIR dataset into a JSONL
-corpus; build $S$ shard indexes; then run either the threads-only standalone pipeline (for
-development without an MPI runtime) or the multi-process pipeline under \texttt{mpirun}.
-Docker Compose and Kubernetes definitions build the full stack including Open MPI and run the
-multi-rank simulation inside a single container or pod, making the experiments reproducible
-without a dedicated cluster.
+\textbf{Configuration and workflow.} Parameters are configuration dataclasses set from the
+command line or YAML. A BEIR dataset is ingested into a JSONL corpus, $S$ shard indexes are
+built, and the pipeline runs standalone or under \texttt{mpirun}; Docker and Kubernetes
+definitions reproduce the multi-rank runs without a dedicated cluster.
 
 % =====================================================================
 \section{Correctness and Measurement Validation}\label{sec:correctness}
 % =====================================================================
 A sharded retrieval pipeline returns output of the expected shape under most ways it can be
 misconfigured, so correctness rests on stated properties and tests rather than on inspection
-of results. Four distinct kinds of correctness are involved, and conflating them is itself a
+of results. Four distinct kinds of correctness are involved (Table~\ref{tab:correctness-kinds}), and conflating them is itself a
 source of error: a system can be algorithmically correct while its measurements are not, and
 its measurements can be sound while the experiment they feed does not isolate the variable
 under study.
@@ -1254,61 +1048,29 @@ alone would train one cluster per vector. The implemented clamp respects FAISS's
 ($\mathtt{nlist} \sim 4\sqrt{n}$) and a floor on training points per centroid, giving 39--42
 points per cluster on shard sizes of 3{,}000/1{,}500/750/375 vectors.
 
-For the two-phase kernel the property is stronger: the sharded search must equal the
-\emph{approximate} sequential search, not only the exact one. Simulating $r=1$ and $r=4$ in
-one process over all 3{,}840 \emph{trec-covid} queries, and comparing both with FAISS's own
-unsharded IVF search, gives identical score lists for every query, for IVF-Flat and IVF-SQ8
-alike. Document identifiers differ only where \emph{trec-covid} contains exact-duplicate
-abstracts whose scores tie at the top-$k$ boundary, which is why recall differs in the third
-decimal between $r=1$ and $r>1$: 0.952 against 0.950 for IVF-Flat and 0.947 against 0.945
-for IVF-SQ8, the same value for every $r>1$ and every thread count.
-
-Exact Flat shows the same effect most clearly. Its recall is 0.9998 at $r=1$ for every
-thread count and 0.9971 for every $r>1$, pure MPI and hybrid alike. Simulating $r=1$, 2 and 4
-in one process over the 480 queries with the kernel's distance code reproduces both values,
-returns identical score lists at every $r$, and changes the identifier set of 13 queries,
-in each case only among documents that carry the $k$-th score. Partitioning changes which
-of several equally scored documents is kept; it does not change the ranking. The single
-identifier that differs at $r=1$ is a near-tie: two documents whose inner products with the
-query differ by $6\times10^{-8}$, which the ground truth, computed through FAISS's BLAS path,
-and the timed search, which uses its non-BLAS kernels, order differently.
+For the two-phase kernel the stronger property is equality with the approximate sequential
+search. Over all 3{,}840 \emph{trec-covid} queries, $r=1$, $r=4$ and FAISS's unsharded IVF
+search return identical score lists for IVF-Flat and IVF-SQ8. Identifiers differ only among
+exact-duplicate abstracts tied at the $k$-th score, which explains the third-decimal recall
+differences between $r=1$ and $r>1$ (0.952 against 0.950 for IVF-Flat, 0.9998 against 0.9971
+for exact Flat).
 
 \textbf{Distributed program correctness.} The collective consistency requirement of
 Section~\ref{sec:comm-mismatch} governs the straggler path. Aggregation correctness is
 covered by the thread-count invariance test above, and rank-role correctness by a topology
 validator that rejects any launch whose rank count does not match the requested shard count.
 
-\textbf{Measurement correctness.} Three properties of the timed window are enforced.
-
-\emph{Evaluation-only work is outside it.} Recall@$k$ needs an exact search that exists only
-for evaluation; inside the timer it inflates latency and deflates QPS, and because it does
-not shrink with shard count it distorts the shape of a scaling curve. The sweep driver times
-it separately and subtracts it. The pipeline driver cannot do that soundly, because the
-exact search would run on the merge thread concurrently with encoding, and subtracting its
-duration from a wall time measured around concurrent threads assumes it ran serially; it
-therefore computes recall for all queries after the timer stops.
-
-\emph{One-off initialisation is outside it.} The encoder loads its model lazily on first
-use, which takes seconds. Inside the timer that load is charged to Stage~1: the single-run
-sweeps that timed it (\texttt{results/raw/scifact\_bench.jsonl}) record 35.5, 19.8 and
-21.8\,ms per query for a stage that costs 4--6\,ms in steady state. It inflates the stage
-sum and the wall time alike and pulls any pipeline speedup towards~1. All drivers encode one
-batch before the timer starts, and the strong-scaling kernel times only passes that follow
-an untimed warm-up pass.
-
-\emph{Speedup is measured, not inferred.} The overlap estimate
-$\sum_i T_{\mathrm{stage},i}/T_\mathrm{wall}$ assumes that running stages concurrently leaves
-their individual times unchanged. It does not: in the pipelined runs encoding takes 6\%
-longer than in the sequential runs standalone and 22\% longer under MPI
-(Section~\ref{sec:pipespeedup}), and those inflated times enter the numerator. The estimate
-reports $1.13\times$ and $1.19\times$ where the measured speedups are $1.06\times$ and
-$0.97\times$, so pipeline speedup is reported only as $T_\mathrm{seq}/T_\mathrm{pipe}$
-against the sequential schedule.
-
-Separately, the scaling-law fit
-records an RTT label per run, so the network term is estimated when the input spans more
-than one condition and reported as zero rather than estimated when it does not; a regression
-test checks both behaviours against data synthesised from known coefficients.
+\textbf{Measurement correctness.} Three properties of the timed window are enforced. (i)
+Evaluation-only work is excluded: the sweep driver subtracts the exact recall search, and the
+pipeline driver, where that search would run concurrently with encoding, computes recall after
+the timer stops. (ii) One-off initialisation is excluded: the encoder loads its model lazily,
+which inflated early single-run encode times to 20--36\,ms per query against 4--6\,ms in
+steady state, so all drivers encode one batch before timing and the kernel times only passes
+that follow a warm-up. (iii) Speedup is measured against a sequential schedule rather than
+inferred from $\sum_i T_{\mathrm{stage},i}/T_\mathrm{wall}$, which counts contention-induced
+stage slow-down as overlap and reports $1.13$--$1.19\times$ where the measured speedups are
+$1.06\times$ and $0.97\times$. The scaling-law fit estimates the network term only when the
+runs span more than one RTT condition.
 
 \textbf{Experimental-design correctness.}\label{sec:confound} Sweeping shard count while
 holding index and query parameters fixed varies two quantities unrelated to sharding.
@@ -1322,7 +1084,7 @@ accordingly not reported as a finding. The two-phase kernel removes both confoun
 strong-scaling measurements: one shared quantizer fixes the examined cells, and $M=k$
 candidates per rank suffice for an exact merge (Section~\ref{sec:communication}), so the
 work and the result are the same for every rank count. For the independent-shard serving
-indexes the confound remains, and a controlled quality sweep for them is future work
+indexes the confound remains, and a controlled quality sweep for them remains open
 (Section~\ref{sec:limitations}).
 
 \input{tables/probe_confound.tex}
@@ -1330,98 +1092,50 @@ indexes the confound remains, and a controlled quality sweep for them is future 
 % =====================================================================
 \section{Performance Evaluation}\label{sec:results}
 % =====================================================================
-\subsection{Experimental setup}
-All experiments run on one machine: an Apple M4 system-on-chip with ten CPU cores of two
-kinds, four performance (P) and six efficiency (E) cores, an integrated GPU, and 16\,GB of
-unified memory (nominally 120\,GB/s) shared by CPU and GPU, under macOS (Darwin 25.6.0).
-Three properties of this machine shape every result below and are measured in
-Section~\ref{sec:limits}: all cores share one memory system, the cores are heterogeneous and
-their assignment to threads cannot be controlled, and the encoder runs on the single GPU. The
-machine is a laptop with an interactive desktop, including an IDE, running during the
-measurements. Background load was not eliminated; each strong-scaling run stores the
-one-minute load average with its results.
+\subsection{Experimental setup and methodology}\label{sec:metrics}
+All experiments run on an Apple M4 system-on-chip with ten CPU cores (four performance and six
+efficiency cores), an integrated GPU and 16\,GB of unified memory (nominally 120\,GB/s), under
+macOS (Darwin 25.6.0), with Open MPI 5.0.9 (\texttt{mpi4py}), FAISS-CPU 1.13.2, NumPy 2.4.4,
+PyTorch 2.11.0 and sentence-transformers 5.3.0. Strong-scaling runs use
+\texttt{mpirun --bind-to none -np $r$} with $r\cdot t\le10$; containerised runs
+(Section~\ref{sec:transport}) execute in the Docker Linux virtual machine on the same host.
+Background load was not eliminated; the one-minute load average is stored with each
+strong-scaling result.
 
-Native runs use Open MPI 5.0.9 through \texttt{mpi4py}. Strong-scaling runs are launched as
-\texttt{mpirun --bind-to none -np $r$} with $r\cdot t\le 10$; serving-path runs with $S$
-shards as \texttt{mpirun --oversubscribe -np $S{+}1$}. Containerised runs
-(Section~\ref{sec:transport}) execute inside the Docker Linux virtual machine on the same
-host, which is allocated a subset of these cores and of this memory; absolute timings from
-the two environments are therefore not directly comparable, and the transport comparison
-holds the environment fixed for that reason. The Python environment is pinned in the
-artifact's lock file; principal versions are FAISS-CPU 1.13.2, NumPy 2.4.4, PyTorch 2.11.0
-and sentence-transformers 5.3.0.
+\textbf{Workloads.} Two BEIR~\cite{thakur2021beir} corpora are used: \emph{scifact}
+($N=5{,}183$) and \emph{trec-covid} ($N=171{,}332$); queries are corpus passages sampled with
+a fixed seed. Serving-path runs use \texttt{all-MiniLM-L6-v2} embeddings ($d=384$),
+independent IVF-Flat shard indexes (\texttt{nlist} 4096 requested and clamped,
+$n_\mathrm{probe}=16$), $k=10$, $M=50$, $n_q=16$, $T=4$ merge threads and BM25 reranking. The
+strong-scaling kernel uses \emph{trec-covid}, one shared quantizer with $L=1{,}655$ cells,
+$n_\mathrm{probe}=16$, $k=M=10$, $n_q=120$ and 3{,}840 pre-encoded queries (480 for exact
+search), on three index types: IVF-Flat (1{,}536 bytes per vector), IVF-SQ8 (8-bit codes,
+384 bytes per vector, recall@10 0.947 against 0.952) and exact Flat.
 
-\textbf{Serving-path configuration} (shard sweep, pipeline speedup): embedding model
-\texttt{sentence-transformers/all-MiniLM-L6-v2} (384-dimensional, normalised, so inner
-product is cosine similarity); independent IVF-Flat shard indexes with \texttt{nlist}
-requested 4096 and clamped per shard, $\mathtt{nprobe} = 16$; $k = 10$; $M = 50$; micro-batch
-$n_q = 16$; merge threads $T = 4$; BM25 reranking enabled; seed 123; 200 queries per sweep
-configuration and 400 per pipeline run.
+\textbf{Repetitions.} Each strong-scaling configuration runs one untimed warm-up pass and five
+timed passes (median reported, minimum and maximum as error bars); pipeline and shard-sweep
+cells and container-simulation cells are medians of three runs or launches; the transport
+comparison and the bandwidth probe are single runs.
 
-\textbf{Strong-scaling configuration}: BEIR \emph{trec-covid}, $N=171{,}332$; one shared
-quantizer with $L=1{,}655$ cells (4096 requested, clamped), $\mathtt{nprobe}=16$; $k=M=10$;
-micro-batch $n_q=120$; 3{,}840 pre-encoded queries for the IVF indexes and 480 for exact
-search, which reads the whole corpus per query. Three index types are measured: IVF-Flat
-(the serving index; 1{,}536 bytes per vector), IVF-SQ8 (the same IVF with vectors stored as
-8-bit scalar-quantised codes, 384 bytes per vector; recall@10 0.947 against 0.952 for
-IVF-Flat), and exact Flat.
-
-\textbf{Repetitions.} Every strong-scaling configuration runs one untimed warm-up pass and
-five timed passes; the median is reported and the minimum and maximum are drawn as error
-bars. Every pipeline cell and every cell of the two-corpus shard sweep is the median of three
-runs. The transport comparison and the bandwidth probe are single runs, a weakness noted
-where they are discussed.
-
-\subsection{Workloads and datasets}
-The evaluation uses two BEIR~\cite{thakur2021beir} corpora. \emph{scifact} contains
-$N = 5{,}183$ scientific claim-verification passages; \emph{trec-covid} contains
-$N = 171{,}332$ biomedical abstracts. The strong-scaling study uses \emph{trec-covid}, the
-larger corpus, so that Stage~2 carries enough work to divide. The pipeline study uses
-\emph{scifact}, for which encoding dominates most clearly. The shard sweep uses both, and
-the two corpora differ by a factor of thirty-three in size and by $3.5\times$ in measured
-search time per query at $S=1$ (0.115 against 0.033\,ms); they differ in content as well as
-scale, so the pair is not used to attribute any effect to scale alone. As in all drivers, queries are corpus passages
-sampled with a fixed seed.
-
-\subsection{Baselines and metrics}\label{sec:metrics}
-Three baselines are used: the \textbf{sequential program}, one rank with one thread running
-the same code and index, against which every speedup is computed; the \textbf{centralized
-exact baseline}, a single Flat index over all $N$ vectors, which is the ground truth
-defining recall; and the \textbf{single-shard configuration} ($S=1$) of the serving path,
-which isolates the cost of the pipeline machinery from the cost of partitioning.
-
-\textbf{Speedup and efficiency.} For the retrieval kernel the parallel program performs
-exactly the work of the sequential one and returns the same scores
-(Section~\ref{sec:searchdecomp}), so the classical strong-scaling metrics apply: speedup
-$S(p) = T(1)/T(p)$, efficiency $E(p) = S(p)/p$, and the Karp--Flatt experimentally
-determined serial fraction~\cite{karp1990measuring}
+\textbf{Metrics.} Recall@10 is measured against an exact index (Section~\ref{sec:rationale}).
+For the retrieval kernel the parallel program performs the work of the sequential one and
+returns the same scores, so the strong-scaling metrics apply: speedup $S(p)=T(1)/T(p)$, with
+$T(1)$ the same program on one rank and one thread; efficiency $E(p)=S(p)/p$; and the
+Karp--Flatt serial fraction~\cite{karp1990measuring}
 \[
-  e(p) = \frac{1/S(p) - 1/p}{1 - 1/p},
+  e(p)=\frac{1/S(p)-1/p}{1-1/p},
 \]
-which stays constant when a fixed fraction of the program is serial and grows when
-overheads grow with $p$. For the pipeline, speedup is $T_\mathrm{seq}/T_\mathrm{pipe}$ for
-the same stages run sequentially and pipelined. Across shard counts of the independent-shard
-serving indexes the work itself changes with $S$ (Section~\ref{sec:confound}), so those runs
-are compared by absolute throughput, not by speedup.
-
-\textbf{Two throughputs.} \emph{Retrieval-only} QPS (search, merge and rerank, with queries
-encoded in bulk beforehand) is reported by the shard sweep; \emph{end-to-end} QPS (encoding
-included) by the pipeline runs. They differ by an order of magnitude because encoding
-dominates, and they are never compared with each other.
-
-Recall@10 is measured against an exact FAISS index built from the same embeddings, so it
-quantifies ANN retrieval \emph{fidelity} rather than task-level information-retrieval
-effectiveness. BEIR supplies human relevance judgments and they would support the latter, but
-they are not used here: the object of study is the effect of ANN approximation and distributed
-aggregation on the retrieved set, and measuring against human judgments would fold the
-embedding model's topical quality into every number.
+which is constant for a fixed serial fraction and grows when overheads grow with $p$. Pipeline
+speedup is $T_\mathrm{seq}/T_\mathrm{pipe}$ for the same stages run sequentially and pipelined.
+Serving runs at different shard counts perform different work (Section~\ref{sec:confound})
+and are compared by throughput; retrieval-only QPS excludes encoding, end-to-end QPS includes
+it, and the two are not compared with each other.
 
 \subsection{Strong scaling: pure OpenMP, pure MPI and hybrid}\label{sec:strongscaling}
-Fig.~\ref{fig:speedup} plots speedup and efficiency against the number of processing
-elements $p$ for three index types and four parallel configurations, and
-Table~\ref{tab:scaling} lists the values. The three index types do the same kind of work,
-scoring vectors and keeping the best $k$, but read very different amounts of memory per unit
-of arithmetic, and that difference organises the results.
+Fig.~\ref{fig:speedup} plots speedup and efficiency against $p$, and Table~\ref{tab:scaling}
+lists the values together with absolute times. The three index types perform the same
+operation but read very different amounts of memory per unit of arithmetic, and this
+difference organises the results.
 
 \begin{figure*}[t]
 \centering
@@ -1440,221 +1154,6 @@ aggregate DRAM bandwidth of $p$ processes relative to one process
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=\columnwidth]{figures/time_to_solution.pdf}
-\caption{Time to solution $T(p)$ of the retrieval kernel, median wall time per pass with
-min--max error bars over five timed passes, log scale. (a) The two IVF indexes, 3{,}840
-queries per pass: IVF-SQ8 (dashed, open markers) is slower than IVF-Flat (solid) at every
-$p$ and in every configuration, although its speedup is higher. (b) Exact Flat, 480
-queries per pass. Colours are parallel configurations as in Fig.~\ref{fig:speedup}; hybrid
-is 2 ranks $\times$ $p/2$ threads.}
-\label{fig:tts}
-\end{figure}
-
-\textbf{Speedup is not time to solution.} Each speedup in Fig.~\ref{fig:speedup} is relative
-to its own index's sequential time, and those times differ (Fig.~\ref{fig:tts}). IVF-SQ8
-starts from $T(1)=1.51$\,s per pass, $4.4\times$ the 0.34\,s of IVF-Flat, because decoding
-its codes costs more on these cores than the smaller reads save. IVF-Flat on one core is
-faster than IVF-SQ8 on four (0.34\,s against 0.44\,s in every decomposition), and IVF-SQ8
-is $1.5$--$4.4\times$ slower than IVF-Flat in each of the 21 configurations measured. Both
-reach their lowest time with pure OpenMP at $p=10$: 0.285\,s for IVF-SQ8 and 0.142\,s for
-IVF-Flat. The fastest configuration overall is therefore IVF-Flat on ten OpenMP threads,
-$2.40\times$ faster than sequential IVF-Flat and $2.0\times$ faster than the best IVF-SQ8
-configuration. A higher speedup over a slower baseline is not a faster solution: speedup
-measures how well a kernel uses the added cores, time to solution which configuration
-answers first, and here the two rank the index types in opposite order.
-
-\textbf{IVF-SQ8: near-linear up to four cores, sublinear beyond.} With 8-bit codes each
-vector occupies 384 bytes and must be decoded before the inner product, so the scan performs
-several operations per byte read and draws under 10\,GB/s even at $p=10$. All three
-configurations scale almost linearly up to $p=4$ ($S = 3.44$, $3.38$ and $3.39$; efficiency
-0.85--0.86), the range in which every worker can run on a P-core. At $p=5$ both pure
-configurations dip (OpenMP $3.44 \to 3.35$, MPI $3.38 \to 2.92$): the fifth worker must run on
-an E-core, which is markedly slower, yet both FAISS's static split of a batch over threads and
-the equal-sized shards give it an equal share, so every batch waits for it. Beyond $p=5$
-speedup grows again as more E-cores contribute, at a lower slope, to $5.28\times$ for OpenMP
-and $5.15\times$ for the 2-rank hybrid at $p=10$ (efficiency 0.53 and 0.52; $e(10)=0.10$).
-
-\textbf{Pure MPI falls behind beyond four ranks.} Up to $p=4$ pure MPI matches OpenMP; beyond
-it MPI gains little ($3.60\times$ at 8, $3.64\times$ at 10). Fig.~\ref{fig:limits}(b) shows
-why. Per-rank compute keeps shrinking and stays balanced across ranks within 5\%, but the
-time rank~0 spends inside the collectives jumps from 0.016\,s per pass at $r=4$ to
-0.11--0.13\,s at $r \ge 5$, 26--31\% of the pass. The data exchanged is a few hundred
-kilobytes per batch, so this is not transfer time: each collective completes only when the
-slowest rank arrives, and with more ranks than P-cores some rank is on an E-core or
-descheduled in every batch. OpenMP threads face the same heterogeneity but synchronise only
-at the end of each FAISS call, inside one process and without message matching. The 2-rank
-hybrid inherits the OpenMP behaviour ($5.15\times$), and hybrids with more ranks sit between
-the two ($4\times2$: $4.46\times$; $5\times2$: $4.39\times$).
-
-\textbf{IVF-Flat and exact Flat: bandwidth-bound from the start.} Uncompressed vectors take
-1{,}536 bytes each and receive one multiply-add per four bytes, an arithmetic intensity of
-0.5 floating-point operations per byte, far below what is needed to keep the cores rather
-than the memory system busy~\cite{williams2009roofline}. The IVF-Flat scan phase already
-streams 48\,GB/s on one thread, 65\,GB/s on four and 92\,GB/s on ten, against an aggregate
-ceiling of 111\,GB/s measured for this machine (Section~\ref{sec:limits}). Speedup therefore
-flattens early: $1.63\times$ at $p=4$ and $2.40\times$ at $p=10$ for OpenMP, and at most
-$1.52\times$ for pure MPI. The coarse phase, which reads only the 2.5\,MB centroid table from
-cache, scales better ($4.1\times$ on ten threads) but is only 39\% of the work.
-
-Exact Flat makes the mechanism visible. Pure MPI with $r = 2$, 3 and 4 gains nothing
-($1.06$--$1.07\times$): its ranks stream disjoint partitions, and their effective aggregate
-bandwidth at $r=4$, 73.5\,GB/s, equals the 73\,GB/s that the bandwidth probe reaches with two
-to four processes, of which one P-core alone draws 64\,GB/s. Speedup rises only when ranks
-spill onto E-cores, which add bandwidth of their own ($1.63\times$ at $r=6$). Up to $r=6$
-the measured MPI speedup stays within 8\% of the probe's bandwidth ratio (dash-dotted in
-Fig.~\ref{fig:speedup}; $1.63\times$ against $1.70\times$ at $r=6$); beyond it the two
-diverge, $1.42\times$ against $1.73\times$ at $r=8$ and $1.51\times$ against $1.41\times$ at
-$r=10$. OpenMP
-does better on the same data ($2.30\times$ at $p=8$) and even exceeds the DRAM ceiling in
-effective terms (153\,GB/s on ten threads). That is consistent with its threads scanning the
-same database rows at about the same time, so that a row fetched by one thread is served to
-the others from the shared cache. Hybrids, which split the database over two or more ranks,
-lose part of that sharing and land in between.
-
-\textbf{What the trends show.} The ranking is the same for all three kernels: on one machine,
-pure OpenMP $\geq$ hybrid $\geq$ pure MPI. The distributed-memory decomposition pays for
-message matching and synchronisation without receiving what it exists to provide, more
-memory bandwidth and capacity, which on a cluster grow with the number of nodes and on one
-machine are fixed. The Karp--Flatt fractions say the same quantitatively. For the
-bandwidth-bound kernels $e(10)$ is 0.35--0.79, far above the share of a pass spent in the
-program's serial code, which identifies a shared-resource limit rather than an Amdahl-type
-serial fraction. That serial code is rank~0's final merge: 0.7--1.3\% of a pass under pure
-OpenMP for IVF-Flat, growing with the rank count under pure MPI to 6.2\% at $r=8$ and 7.6\%
-at $r=10$, where it is largest (4.9\% for IVF-SQ8 and 0.3\% for exact Flat at $r=10$). The
-task-dependency graph admits near-linear speedup (Section~\ref{sec:tdg}); the machine does
-not deliver it. In absolute time the ranking of index types reverses: the kernel with the
-highest speedup, IVF-SQ8, is never the fastest, and the fastest configuration measured is
-IVF-Flat under pure OpenMP at $p=10$ (Fig.~\ref{fig:tts}).
-
-\subsection{Pipeline (task-parallel) speedup and the end-to-end bound}\label{sec:pipespeedup}
-Table~\ref{tab:pipespeedup} measures what task parallelism adds on the full serving path,
-encoder included. Pipelining raises standalone throughput from 159 to 167 queries per second,
-a speedup of $1.06\times$ against an upper bound of $1.12\times$. Under MPI the pipelined
-schedule is slower than the sequential one ($0.97\times$). Distributing the serving path
-over MPI ranks also costs throughput by itself: the sequential MPI schedule takes 2.79\,s for
-the 400 queries against 2.52\,s standalone ($0.90\times$), and the pipelined MPI run is
-$0.87\times$ as fast as the standalone sequential one. End to end, neither task parallelism
-nor distribution speeds up the serving path by more than 6\% on this machine.
-
-\input{tables/pipeline_speedup.tex}
-
-\textbf{Why the bound is low.} The encoder takes 89\% of per-query time in the sequential run
-(5.6 of 6.3\,ms). A pipeline can at best hide everything except its slowest stage, so its
-speedup cannot exceed $6.3/5.6 = 1.12$. Amdahl's law~\cite{amdahl1967validity} gives the same
-ceiling for any parallelisation of the CPU work: if only the non-encoder 11\% is accelerated,
-by a factor $s$, the end-to-end speedup is $1/(0.89 + 0.11/s)$. With the $2.4\times$ of the
-IVF-Flat kernel, the index the serving path uses and the fastest one measured, it is $1.07$;
-even the $5.3\times$ of the slower IVF-SQ8 kernel would give only $1.10$, and the limit is
-$1.12$. On
-this machine the encoder runs on the GPU at 4--6\,ms per query, a rate that did not improve
-with batch sizes from 16 to 128 in a separate probe, so it cannot be divided over more CPU
-cores. A speedup close to $1.0$ for the pipeline is therefore a property of the workload's
-stage balance rather than a defect of the pipeline: task parallelism gains much only when
-stages have comparable cost, and here one stage holds nine-tenths of the time.
-
-\textbf{Why the pipeline realises only half of its bound.} Overlapped stages slow each other
-down. In the pipelined runs encoding takes 6\% longer than in the sequential runs standalone
-and 22\% longer under MPI, and reranking 8\% and 27\% longer. Two mechanisms act on this
-machine: the GIL serialises the Python-heavy sections (BM25 scoring, merging, unpickling the
-gathered candidate lists), and under MPI the four shard ranks wait for the next broadcast by
-busy-polling, which keeps four cores fully occupied and competes with the coordinator's
-threads. In MPI mode the contention outweighs the overlap.
-
-\textbf{What would change it.} The end-to-end speedup becomes significant only when the
-encoder stops dominating: by encoding on several accelerators or nodes at once (data
-parallelism over queries, which the pipeline accommodates as a replicated Stage~1), by a
-smaller or quantised encoder, or by caching embeddings of repeated queries. Then the
-retrieval scaling of Section~\ref{sec:strongscaling} would carry through to end-to-end
-throughput. None of these is available on a single machine with one GPU
-(Section~\ref{sec:limits}).
-
-\subsection{Shard sweep at two corpus scales}\label{sec:corpusscale}
-The serving path with independent shard indexes was swept over $S\in\{1,2,4\}$ on both
-corpora (Table~\ref{tab:corpusscale}, Fig.~\ref{fig:corpusscale}): three runs per
-configuration, alternating the order of shard counts between runs, encoder warmed up, BM25
-off. All QPS values are retrieval-only. This driver searches the shards of a query one after
-another on a single thread, so the sweep measures what partitioning costs or saves when the
-shards share one core, independently of any parallel speedup.
-
-\input{tables/corpus_scale.tex}
-
-\begin{figure}[t]
-\centering
-\includegraphics[width=\columnwidth]{figures/corpus_scale.pdf}
-\caption{Shard sweep of the serving path, median of three runs with min--max bars.
-(a) Retrieval-only throughput normalised to each corpus's own $S{=}1$ median. (b) Search
-time per query summed over all shards. With shards searched in turn on one thread,
-partitioning adds work and per-call overhead at both corpus scales.}
-\label{fig:corpusscale}
-\end{figure}
-
-\textbf{Partitioning without parallel search does not pay, at either scale.} Throughput falls
-monotonically with $S$ on \emph{scifact}, from 23{,}040 to 7{,}950~QPS, and on
-\emph{trec-covid} from 7{,}662 to 2{,}518~QPS. Search time per query rises with $S$ on both:
-each additional shard adds a FAISS call and its fixed overhead, and with the cell count
-clamped to the shard size and $\mathtt{nprobe}$ fixed, the vectors examined per query grow
-with $S$ (Section~\ref{sec:confound}). The benefit of partitioning on one machine therefore
-appears only when the shards are searched in parallel, which is the strong-scaling study of
-Section~\ref{sec:strongscaling}, and there it is bounded by memory bandwidth.
-
-\textbf{A single-run sweep is not reliable on this machine.} One of the three
-\emph{trec-covid} $S=1$ runs has $2.2\times$ lower throughput than the other two (search
-0.27 against 0.115\,ms per query), consistent with its single search thread being placed on
-an efficiency core (Section~\ref{sec:limits}). An earlier single-run sweep of the same
-driver, whose first configuration ran without any warm-up, recorded 0.687\,ms per query at
-$S=1$ and suggested a 35\% throughput gain from $S=1$ to $S=2$ on \emph{trec-covid}. The
-repeated sweep does not reproduce that gain, and the per-query search time it measures at
-$S=1$ is six times lower; the single-run result is therefore withdrawn. Its lesson is a
-measurement one: on a heterogeneous machine with unpinned threads, a comparison needs
-repetitions and alternating order, or the slowest placement of one run decides the outcome.
-
-\subsection{Effect of the MPI transport}\label{sec:transport}
-The container-per-rank topology of Section~\ref{sec:mapping} replaces the shared-memory
-transport with TCP while holding the image, host, shard count, query count and thread count
-fixed. Table~\ref{tab:transport} reports both conditions; each is a single run.
-
-\input{tables/transport.tex}
-
-The isolated transport signal is the fan-out stage, the one term that is purely MPI
-communication: it rises from 0.05\,ms to 0.16\,ms per query, roughly threefold, on a
-quantity below 0.2\,ms in both conditions. Communication cost therefore increases in the
-expected direction and remains negligible at this scale.
-
-The end-to-end figures must not be read as a transport effect. Encode time, a
-coordinator-only, compute-bound stage that performs no MPI, falls from 114.73\,ms to
-97.37\,ms between the two conditions, which reflects CPU allocation rather than
-communication: Docker assigns CPU per container cgroup, so in the one-container topology five
-ranks share a single allocation while in the container-per-rank topology the coordinator has
-one to itself. (Inside the Linux virtual machine the encoder has no GPU and runs on the CPU, and the
-encode times of these runs include the model load.) The
-recall difference (1.0000 against 0.9975) likewise reflects independently built IVF indexes
-in the two compose projects rather than anything about the transport.
-
-What the comparison does establish is that the retrieval result is preserved when the ranks
-are separated into distinct namespaces communicating only over TCP.
-
-\subsection{Scaling model}\label{sec:scalability}
-The throughput model proposed for the shard sweep is
-\[
-  \mathrm{QPS} \approx \frac{S}{\alpha \log S + \beta \cdot \mathrm{RTT} + \gamma},
-\]
-with $\alpha$ capturing coordination growing with shard count, $\beta$ the network round-trip
-penalty, and $\gamma$ a fixed per-query cost. Fitting it to the present data yields
-$\beta = 0$ by construction, since all runs share one network condition and $\beta$ is then
-collinear with the intercept. Reporting $\beta = 0$ is a statement about the data, not a
-finding about networks; identifying it requires runs spanning several emulated RTT
-conditions, which the implementation supports but which have not been performed.
-
-% =====================================================================
-\section{Limits of a Single Machine}\label{sec:limits}
-% =====================================================================
-Every result in Section~\ref{sec:results} is bounded by a resource that the processes and
-threads share because they run on one machine. This section measures those resources and
-states what each one prevents. Fig.~\ref{fig:limits} shows the two measured with dedicated
-experiments.
-
-\begin{figure}[t]
-\centering
 \includegraphics[width=\columnwidth]{figures/single_machine_limits.pdf}
 \caption{Two single-machine limits. (a) Aggregate DRAM read bandwidth when $r$ processes each
 stream their own 192\,MiB array with FAISS's inner-product kernel. (b) Rank~0's time per
@@ -1663,59 +1162,240 @@ pass of the pure-MPI IVF-SQ8 kernel, split into computation, time inside the col
 \label{fig:limits}
 \end{figure}
 
-\textbf{L1. One memory system for all cores.} A single process streaming memory reaches
-64\,GB/s; two to four processes together reach only 73\,GB/s; the aggregate rises to
-109--111\,GB/s only when processes also run on E-cores, and falls to 90\,GB/s with ten
-processes (Fig.~\ref{fig:limits}a). Distributed-memory ranks on one machine therefore share
-one bandwidth budget, and a kernel whose single thread already streams a large share of it
-saturates it within a few cores: IVF-Flat's scan streams 48\,GB/s and exact search 69\,GB/s
-on one thread, which is the plateau in Fig.~\ref{fig:speedup}, whereas IVF-SQ8 streams
-under 2\,GB/s per thread and keeps scaling. On a cluster each node brings its own memory system, which is the
-condition under which pure MPI can overtake OpenMP; it cannot be produced here.
+\textbf{IVF-SQ8: near-linear up to four cores.} The 8-bit codes are decoded before the inner
+product, so the scan performs several operations per byte and draws under 10\,GB/s even at
+$p=10$. All three configurations scale almost linearly up to $p=4$ (efficiency 0.85--0.86),
+where every worker can run on a P-core. At $p=5$ both pure configurations dip (OpenMP
+$3.44\to3.35$, MPI $3.38\to2.92$): the fifth worker must run on an E-core, while static work
+division gives it an equal share. Beyond $p=5$ speedup rises at a lower slope, to
+$5.28\times$ (OpenMP) and $5.15\times$ (hybrid) at $p=10$.
 
-\textbf{L2. Heterogeneous, unpinnable cores.} Four P-cores and six E-cores of very different
-speed; macOS supports no thread or process binding, so placement is decided by the
-scheduler. Every curve changes slope at $p=5$, where E-cores must join, and static work
-division (equal shards, equal query blocks) turns the slowest core into the pace of every
-batch. Speedup beyond $p=4$ therefore measures a mixture of core types rather than more
-copies of one core, and efficiency above 4 workers cannot approach 1 on this machine.
+\textbf{Pure MPI falls behind beyond four ranks.} MPI reaches only $3.60\times$ at $r=8$ and
+$3.64\times$ at $r=10$. Per-rank compute stays within $\pm5\%$ of its mean, but rank~0's time inside
+the collectives rises from 0.016\,s per pass at $r=4$ to 0.11--0.13\,s at $r\ge5$, 24--31\%
+of the pass (Fig.~\ref{fig:limits}b). With only a few hundred kilobytes exchanged per batch,
+this is waiting for the slowest rank rather than transfer time. OpenMP threads synchronise only
+at the end of each FAISS call within one process, and the 2-rank hybrid inherits this
+behaviour.
 
-\textbf{L3. One shared accelerator for the dominant stage.} The encoder, 84--89\% of
-end-to-end time, runs on the single GPU, and its throughput did not improve with larger
-batches; on the CPU it is slower (8.4\,ms per query on one core) and scales only to
-$1.8\times$ on ten threads. FAISS's BLAS path uses the AMX matrix unit, also shared and
-outside OpenMP's control. With one GPU there is no second copy of the dominant stage to run
-in parallel, which caps the end-to-end speedup at about $1.1\times$
-(Section~\ref{sec:pipespeedup}).
+\textbf{IVF-Flat and exact Flat: bandwidth-bound.} Uncompressed vectors receive one
+multiply-add per four bytes, an arithmetic intensity of 0.5 flop/byte, far below the
+compute-bound regime~\cite{williams2009roofline}. The IVF-Flat scan streams 48\,GB/s on one
+thread and 92\,GB/s on ten against a measured ceiling of 111\,GB/s (Fig.~\ref{fig:limits}a),
+so speedup flattens at $2.40\times$ (OpenMP) and reaches at most $1.52\times$ (MPI). For exact
+Flat, pure MPI gains nothing for $r=2$--4 ($1.06$--$1.07\times$): its ranks stream disjoint
+partitions at an aggregate 73.5\,GB/s, equal to the probe's ceiling for two to four
+processes, and up to $r=6$ the MPI speedup stays within 8\% of the measured bandwidth ratio.
+OpenMP reaches $2.30\times$ and an effective 153\,GB/s, consistent with threads scanning the
+same rows at about the same time and sharing cache lines.
 
-\textbf{L4. Two OpenMP runtimes in one process.} torch and the FAISS wheel each bundle their
-own OpenMP runtime; a process that loads both deadlocks or crashes with more than one thread.
-Processes that encode must therefore run FAISS single-threaded, which confines multi-threaded
-search to shard ranks.
+\textbf{Trend and time to solution.} For all three kernels the ranking is pure OpenMP $\geq$
+hybrid $\geq$ pure MPI: on one host, ranks pay for message matching and synchronisation
+without gaining the per-node memory bandwidth that distributed memory provides on a cluster.
+The Karp--Flatt fractions of the bandwidth-bound kernels, $e(10)=0.35$--$0.79$, far exceed
+the share of the only serial code, rank~0's merge (at most 7.6\% of a pass), which identifies a
+shared-resource limit rather than an Amdahl-type serial fraction. Speedups compare only within
+an index: IVF-SQ8 starts from $T(1)=1.51$\,s, $4.4\times$ the 0.34\,s of IVF-Flat, so the
+highest speedup belongs to the slower solution, and the fastest configuration measured is
+IVF-Flat on ten OpenMP threads (0.142\,s per pass against 0.285\,s for the best IVF-SQ8
+configuration).
 
-\textbf{L5. Busy-polling MPI ranks.} Open MPI's shared-memory transport waits by
-polling. Ranks blocked in a collective keep their cores fully occupied, which costs nothing
-when every rank has a core of its own but competes with the coordinator's pipeline threads
-in the serving configuration (Section~\ref{sec:pipespeedup}).
+\subsection{Pipeline speedup and the end-to-end bound}\label{sec:pipespeedup}
+Table~\ref{tab:pipespeedup} measures what task parallelism adds on the full serving path.
+Pipelining raises standalone throughput from 159 to 167 queries per second, a speedup of
+$1.06\times$ against a bound of $1.12\times$; under MPI the pipelined schedule is slower than
+the sequential one ($0.97\times$), and the MPI serving path itself runs at $0.90\times$ the
+standalone speed. A speedup this close to 1.0 is not a significant improvement; its causes are
+analysed below.
 
-\textbf{L6. Memory capacity.} 16\,GB holds the 171{,}332-document corpus, its vectors and
-indexes, but the offline build materialises the whole corpus in memory and swapped heavily
-at that size; larger corpora were not attempted. The coordinator's BM25 index also grows
-with $N$ rather than $N/S$.
+\input{tables/pipeline_speedup.tex}
 
-\textbf{L7. No network and a busy desktop.} Ranks communicate through shared memory or the
-loopback interface, so network latency and bandwidth, which dominate communication on a
-cluster, are never exercised; container-per-rank runs isolate namespaces but not hardware.
-The machine also ran an interactive desktop during the measurements, which adds noise,
-mainly at $p=10$, where the operating system has no idle core left; the dispersion of the
-five passes is drawn in Fig.~\ref{fig:speedup}.
+\textbf{Serial dominant stage (measured).} The encoder takes 5.6 of 6.3\,ms per query (89\%)
+in the sequential run and executes on the single GPU, at a rate that did not improve with
+batch sizes from 16 to 128. A pipeline can hide everything except its slowest stage, so its
+speedup cannot exceed $6.3/5.6=1.12$. Amdahl's law~\cite{amdahl1967validity} gives the same
+limit for any parallelisation of the CPU stages: accelerating the remaining 11\% by a factor
+$s$ yields $1/(0.89+0.11/s)$, which is $1.07$ with the $2.4\times$ of the IVF-Flat kernel and
+tends to $1.12$ as $s$ grows.
 
-\textbf{What is achievable here and what is not.} On this machine the parallel design is
-validated for correctness at every $p$, its strong scaling is measured up to ten cores
-for three kernels and three parallel configurations, and the bounds on that scaling are
-identified and measured. What a single machine cannot provide (multi-node scaling, network
-communication costs and a significant end-to-end speedup) is stated with the other
-limitations of the study in Section~\ref{sec:limitations}.
+\textbf{Contention between stages (measured, mechanism inferred).} In the pipelined runs
+encoding is 6\% (standalone) and 22\% (MPI) slower than in the sequential runs, and reranking
+8\% and 27\% slower. Two mechanisms are consistent with these measurements but were not
+isolated: the GIL serialises the Python-heavy sections, and the shard ranks busy-poll while
+waiting for the next broadcast, occupying cores that the coordinator's threads need.
+
+\textbf{Communication and merge (measured, minor).} Broadcast and gather cost 0.08\,ms and the
+merge 0.03--0.05\,ms per query, so neither explains the result. A significant end-to-end
+speedup requires replicating the encoder over several accelerators or nodes, which the
+single-GPU platform does not provide.
+
+\subsection{Shard sweep at two corpus scales}\label{sec:corpusscale}
+The serving path with independent shard indexes was swept over $S\in\{1,2,4\}$ on both corpora
+(Table~\ref{tab:corpusscale}). This driver searches the shards of a query in sequence on one
+thread, so the sweep measures the cost of partitioning itself, without parallel search.
+
+\input{tables/corpus_scale.tex}
+
+Throughput falls monotonically with $S$ on both corpora (\emph{scifact} from 23{,}040 to
+7{,}950~QPS, \emph{trec-covid} from 7{,}662 to 2{,}518~QPS), because each shard adds a FAISS
+call and, with clamped cell counts and fixed $n_\mathrm{probe}$, examined vectors.
+Partitioning on one host therefore pays only when shards are searched in parallel
+(Section~\ref{sec:strongscaling}). Single runs are not reliable on the test platform: one of
+three \emph{trec-covid} $S=1$ runs had $2.2\times$ lower throughput, consistent with placement
+on an efficiency core, and an earlier single-run sweep without warm-up, which suggested a 35\%
+gain from $S=1$ to $S=2$, is not reproduced by the repeated sweep and is withdrawn.
+
+\subsection{Effect of the MPI transport}\label{sec:transport}
+The container-per-rank topology replaces the shared-memory transport with TCP while holding
+image, host, shard count, query count and thread count fixed (Table~\ref{tab:transport}). The
+isolated transport signal is the fan-out stage, which rises from 0.05 to 0.16\,ms per query and
+remains negligible. The end-to-end figures are not a transport effect: encode time, which
+involves no MPI, falls from 114.73 to 97.37\,ms because Docker allocates CPU per container
+(inside the Linux virtual machine the encoder runs on the CPU, and these encode times include
+the model load), and the recall difference reflects independently built IVF indexes. The
+comparison establishes that the retrieval result is preserved when ranks communicate only over
+TCP.
+
+\textbf{Container-per-rank scaling simulation.} To emulate a multi-node deployment, the
+two-phase kernel (IVF-Flat, 1{,}920 queries) was also run with one rank per container, ranks
+communicating only over TCP, and compared with the same rank counts inside a single container
+(Table~\ref{tab:docker}; three launches per configuration, alternating the topology run
+first). At four ranks communication grows from 5\% of a pass in one container to 11\% across
+containers, and the median speedup falls from $2.02\times$ to $1.78\times$; at two ranks the
+topologies are within 2\% ($1.52\times$ and $1.49\times$), and the hybrid $2\times2$
+configuration reaches $2.08\times$ and $1.92\times$.
+Absolute values differ from the native runs because the Docker virtual machine schedules its
+virtual CPUs differently, so only the comparison within this environment is interpreted. The
+experiment shows that messaging between isolated ranks already costs a measurable share of the
+kernel's time at four ranks; it does not test the per-node memory bandwidth of separate
+machines, since all containers share one host.
+
+
+\input{tables/transport.tex}
+\input{tables/docker_scaling.tex}
+
+\subsection{Scaling model}\label{sec:scalability}
+The throughput model proposed for the shard sweep is
+\[
+  \mathrm{QPS} \approx \frac{S}{\alpha \log S + \beta \cdot \mathrm{RTT} + \gamma},
+\]
+with $\alpha$ the coordination cost growing with shard count, $\beta$ the penalty per unit of
+network round-trip time (RTT) and $\gamma$ a fixed per-query cost. All runs share one network
+condition, so $\beta$ is collinear with the intercept and the fit reports $\beta=0$ by
+construction; identifying it requires runs under several emulated RTT conditions.
+
+% =====================================================================
+\section{When Should FAISS Be Distributed?}\label{sec:whendistribute}
+% =====================================================================
+The measurements separate three effects. \textbf{Partitioning alone brings no speed}: with
+shards searched in sequence, throughput falls at both corpus scales
+(Section~\ref{sec:corpusscale}). \textbf{Parallel resources bring speed up to the resource
+they share}: concurrent search reaches $5.3\times$ for a compute-dense index but at most
+$2.4\times$ for uncompressed vectors, whose scan saturates the shared memory system
+(Section~\ref{sec:strongscaling}). \textbf{End-to-end gains are bounded by the search share of
+query time}: with encoding at 89\%, accelerating search cannot exceed $1.12\times$
+(Section~\ref{sec:pipespeedup}). These observations give a decision procedure:
+\begin{itemize}
+  \item \textbf{Memory first.} If the index does not fit in one node's memory, partitioning
+  across nodes is a feasibility requirement rather than an optimisation.
+  \item \textbf{Measure the stage shares.} If search is a fraction $f$ of query time and is
+  accelerated by $s$, the end-to-end speedup is at most $1/((1-f)+f/s)$; a dominant encoder
+  must be accelerated or replicated first.
+  \item \textbf{Within one node, prefer threads.} Pure OpenMP was at least as fast as hybrid
+  and pure MPI for every kernel measured.
+  \item \textbf{Distribute across nodes when one node's bandwidth is saturated}, since each
+  node adds its own memory system; judge compression by time to solution, since 8-bit codes
+  raised the speedup but were slower in every configuration.
+  \item \textbf{Account for synchronisation.} Every synchronous collective waits for the
+  slowest rank, which on heterogeneous or loaded hardware dominates the communication cost
+  (Fig.~\ref{fig:limits}b).
+\end{itemize}
+
+% =====================================================================
+\section{Limitations and Threats to Validity}\label{sec:limitations}
+% =====================================================================
+\textbf{Platform and scalability.}
+\begin{itemize}
+  \item \textbf{Single host.} All ranks share one memory system (64\,GB/s for one process,
+  73\,GB/s for two to four, 111\,GB/s at most; Fig.~\ref{fig:limits}a), one GPU and ten cores.
+  Multi-node scaling, in which each rank adds memory bandwidth and capacity and pure MPI is
+  expected to outperform OpenMP for bandwidth-bound kernels, cannot be observed, and the curves
+  stop at $p=10$.
+  \item \textbf{No network.} Ranks communicate through shared memory or TCP between
+  containers on one host (Table~\ref{tab:docker}), so interconnect latency, the term
+  $\beta\cdot\mathrm{RTT}$ and the straggler path over a real network are not measured.
+  \item \textbf{Heterogeneous, unpinned cores.} Four P-cores, six E-cores and no thread binding
+  on macOS cause the slope change at $p=5$ and run-to-run variation of up to $2.2\times$ for
+  single runs.
+  \item \textbf{One accelerator.} The encoder runs on a single GPU, so the end-to-end speedup is
+  bounded at $1.12\times$ (Section~\ref{sec:pipespeedup}).
+  \item \textbf{Capacity and runtime constraints.} The 16\,GB memory limited the corpus to
+  171{,}332 documents; two OpenMP runtimes (torch and FAISS) prevent multi-threaded search in
+  processes that encode; idle MPI ranks busy-poll.
+\end{itemize}
+\textbf{Methodology.}
+\begin{itemize}
+  \item \textbf{Repetitions and noise.} Results are medians of five passes or three runs; the
+  transport comparison and the bandwidth probe are single runs; background load was not
+  eliminated, and no confidence intervals are computed.
+  \item \textbf{Queries and recall.} Queries are corpus passages, so recall measures
+  self-retrieval fidelity against an exact index rather than relevance to unseen questions or
+  to human judgments.
+  \item \textbf{Workload.} The two corpora differ in content as well as size; queries arrive
+  from a single client; the recall-versus-$S$ sweep of the independent-shard indexes is
+  confounded (Section~\ref{sec:confound}); no external baseline is compared.
+\end{itemize}
+\textbf{Implementation.}
+\begin{itemize}
+  \item The encoder is not replicated, so the dominant stage remains serial.
+  \item The two-phase search exists only in the scaling kernel; the serving pipeline uses
+  independent shard indexes, and no measured run on the native platform combines all three
+  parallelism levels (Table~\ref{tab:levels}).
+  \item Work is divided statically; BM25 runs on the coordinator with memory growing in $N$;
+  the straggler path has no acknowledgement.
+\end{itemize}
+
+% =====================================================================
+\section{Future Work}\label{sec:future}
+% =====================================================================
+\begin{enumerate}
+  \item \textbf{Multi-node deployment.} Running the unchanged drivers on several cluster nodes
+  would give each rank its own memory bandwidth and a real interconnect, testing whether pure
+  MPI overtakes OpenMP for bandwidth-bound kernels and measuring communication costs.
+  \item \textbf{Replicated encoders.} Distributing query encoding over several GPUs or nodes as
+  a replicated Stage~1 would remove the serial stage that bounds the end-to-end speedup.
+  \item \textbf{Two-phase search in the serving pipeline.} Integrating the work-preserving
+  search with multi-threaded shard ranks would allow all three parallelism levels to be
+  measured together end to end.
+\end{enumerate}
+
+% =====================================================================
+\section{Conclusion}
+% =====================================================================
+This report parallelised the retrieval step of a FAISS-based RAG system at three nested
+levels: a four-stage pipeline over micro-batches (task parallelism), and MPI ranks over corpus
+partitions and OpenMP threads over the queries of a micro-batch (data parallelism).
+Task-dependency and task-interaction graphs make the concurrency and the communication
+explicit, and the two-phase IVF search keeps the work and the returned scores identical to the
+sequential search for every rank count.
+
+The retrieval kernel scales: with 8-bit vectors it reaches $5.3\times$ (OpenMP), $5.2\times$
+(hybrid) and $3.6\times$ (MPI) on ten processing elements, whereas uncompressed vectors
+saturate the shared memory bandwidth at $2.4\times$ and remain the faster solution in absolute
+time. On a single host pure OpenMP is at least as fast as hybrid and pure MPI. The end-to-end
+pipeline does not scale significantly: the encoder holds 89\% of query time on one GPU,
+bounding the pipeline at $1.12\times$, and the measured speedup is $1.06\times$ ($0.97\times$
+under MPI). A significant end-to-end improvement requires parallel encoders, and the benefit
+of distributed memory requires multiple nodes; both lie outside the tested platform.
+Against the proposal's targets, recall@10 stays above 0.92 (0.95 for the scaling kernel) and
+per-query p99 below 50\,ms (at most 11\,ms in the pipeline runs), and retrieval-only
+throughput exceeds 5{,}000~QPS on one host (7{,}662~QPS on \emph{trec-covid}); end-to-end
+throughput is bounded by the encoder at about 170~QPS, and the latency--recall trade-off under
+emulated wide-area conditions and confidence intervals were not completed.
+
+Because flawed and correct measurements can produce output of the same shape
+(Section~\ref{sec:correctness}), the reported results rest on stated invariants, sequential
+baselines and repetitions.
 
 % =====================================================================
 \section{Profiling and Bottleneck Analysis}\label{sec:profiling}
@@ -1816,8 +1496,8 @@ reduces it, which is why measured throughput does not improve with $S$. Secondar
 \textbf{computation-bound} region inside Stage~4, the BM25 inner loops
 (8.1\% and 5.3\% self time), dense Python loops over token bags.
 
-We do \emph{not} classify memory-bound, communication-bound or
-synchronisation-bound behaviour. \texttt{cProfile} observes Python frames only: it cannot
+Memory-bound, communication-bound and synchronisation-bound behaviour are \emph{not}
+classified. \texttt{cProfile} observes Python frames only: it cannot
 see cache behaviour, these are single-process profiles with no MPI ranks, and FAISS's
 internal OpenMP barriers are invisible to it. Asserting those categories from this
 evidence would be unsupported: this instrument does not reach them.
@@ -1825,7 +1505,8 @@ evidence would be unsupported: this instrument does not reach them.
 \subsection{Optimisation opportunities}
 Ranked by measured share, none implemented; this establishes a baseline.
 \textbf{Priority 1} is Stage~1 encoding ($\approx$71\%, serial): larger query batches, a
-smaller or quantised encoder, GPU offload, or embedding cache reuse. \textbf{Priority 2}
+smaller or quantised encoder, encoders replicated on additional accelerators, or embedding
+cache reuse. \textbf{Priority 2}
 is BM25 index construction, 11.7\% of the profile as a one-off charged to every benchmark
 run; persisting the built index would remove it from the query path entirely.
 \textbf{Priority 3} is BM25 per-document scoring (8.1\% self over 2{,}000 calls), which
@@ -1837,246 +1518,14 @@ targeted stage's share falls with recall@10 unchanged.
 \subsection{Profiling limitations}
 \texttt{cProfile} sees Python frames only, so time inside FAISS's C++ appears as a single
 built-in entry and Stage~2's share is a \emph{lower bound} on true FAISS cost. Profiling
-inflates runtime by roughly $2.3\times$, giving $\approx$630~QPS against
-$\approx$1{,}445~QPS unprofiled at $S=4$, so the shares are meaningful but the absolute
+inflates runtime by roughly $2.1\times$ (621~QPS profiled against a median of 1{,}317~QPS
+unprofiled over three runs at $S=4$), so the shares are meaningful but the absolute
 times are not comparable with Section~\ref{sec:results}'s tables. Deterministic
 instrumentation overweights frequently-called functions relative to sampling profilers.
 And these are standalone-mode, single-process, single-run profiles at one OpenMP thread:
 no MPI communication, synchronisation or intra-rank thread scaling appears anywhere in
-this analysis. We make no claim that this profiling provides complete distributed
+this analysis, and the profiling is not claimed to provide complete distributed
 performance information.
-
-% =====================================================================
-\section{When Should FAISS Be Distributed?}\label{sec:whendistribute}
-% =====================================================================
-The measurements separate three effects that are easily conflated.
-
-\textbf{Partitioning alone brings no speed.} When the shards of a query are searched in turn
-on one core, partitioning lowers retrieval-only throughput at both corpus scales
-(Section~\ref{sec:corpusscale}): it adds calls and, with clamped cell counts, examined
-vectors, and divides nothing that runs concurrently.
-
-\textbf{Parallel resources bring speed, up to the resource they share.} When the shards, or
-the queries of a batch, are processed concurrently, the retrieval kernel speeds up by
-$3.6\times$ (MPI) to $5.3\times$ (OpenMP) on ten cores for a compute-dense index, but by at
-most $2.4\times$ for uncompressed vectors, whose scan saturates the memory system shared by
-all cores (Section~\ref{sec:strongscaling}). What decides the speedup on one machine is the
-kernel's demand for memory bandwidth per unit of computation, not the number of partitions.
-The speedup does not decide which configuration is fastest: the compute-dense index is the
-slower one at every $p$, and the uncompressed index on ten OpenMP threads answers first
-(Fig.~\ref{fig:tts}).
-
-\textbf{End-to-end gains are bounded by search's share of query time.} Accelerating only the
-search stage cannot speed up a query path in which encoding takes 89\% of the time by more
-than $1.12\times$ (Section~\ref{sec:pipespeedup}).
-
-These observations give a decision procedure rather than a threshold, since every quantity
-in it is configuration-dependent and directly measurable:
-
-\begin{itemize}
-  \item \textbf{Memory first.} If the index does not fit in one machine's RAM, partitioning
-  across machines is a feasibility requirement rather than an optimisation and the
-  performance argument does not arise.
-  \item \textbf{Measure the stage shares.} Instrument the query path per stage. If search is
-  a fraction $f$ of query time and parallelism accelerates it by $s$, the end-to-end speedup
-  is at most $1/((1-f) + f/s)$; with a dominant encoder, accelerate or replicate the encoder
-  before distributing search.
-  \item \textbf{Within one machine, prefer threads.} Pure OpenMP was at least as fast as
-  hybrid and pure MPI for every kernel measured, because ranks on one machine pay for
-  message matching and synchronisation while sharing the same memory system.
-  \item \textbf{Distribute across machines when one machine's bandwidth is saturated.}
-  A bandwidth-bound scan gains from additional nodes because each node brings its own memory
-  system; it gains little from additional cores of the same node.
-  \item \textbf{Compress for capacity, and judge it by time to solution.} 8-bit codes cut
-  the bytes per vector by $4\times$ (recall 0.947 against 0.952), and they raise the
-  speedup, but on this machine decoding them costs more than the bandwidth they save:
-  IVF-SQ8 is $1.5$--$4.4\times$ slower than IVF-Flat in every configuration measured
-  (Fig.~\ref{fig:tts}). Compression is worth it when memory capacity, or a bandwidth-bound
-  scan on hardware where decoding is cheap, is the limit; whether it pays is decided by time
-  to solution, not by speedup.
-  \item \textbf{Account for the fixed cost.} Each shard adds fan-out, serialisation and
-  gather cost per batch and fan-in volume $O(S \cdot n_q \cdot M)$, and every synchronous
-  collective waits for the slowest rank, which on heterogeneous or busy hardware is the
-  dominant cost (Fig.~\ref{fig:limits}b).
-  \item \textbf{Recall is not automatically the cost.} Partitioning is lossless when the
-  shards' search is equivalent to the unsharded one: exact shards with $M\ge k$, or the
-  two-phase IVF decomposition with a shared quantizer (Section~\ref{sec:searchdecomp}).
-  Recall loss comes from per-shard approximation, an insufficient candidate budget or
-  dropped stragglers.
-\end{itemize}
-
-% =====================================================================
-\section{Limitations and Future Work}\label{sec:limitations}
-% =====================================================================
-The limitations fall into four groups: results that cannot be obtained on a single machine at
-all, properties of the test machine that bound the measured numbers, limits of the
-methodology, and limits of the implementation. Each is stated with its effect on the results
-reported here.
-
-\subsection{What cannot be achieved on a single machine}\label{sec:notachievable}
-All processes and threads in this study share one memory system, one GPU and one set of
-cores. Three results therefore lie outside what any experiment on this machine can produce:
-\begin{itemize}
-  \item \textbf{Multi-node scaling.} On a cluster each MPI rank on a separate node brings its
-  own memory bandwidth and capacity; that is the condition under which pure MPI is expected
-  to overtake OpenMP for bandwidth-bound kernels. On one machine more ranks only divide the
-  same 73--111\,GB/s, so the measured MPI and hybrid curves (Fig.~\ref{fig:speedup}) cannot
-  show the benefit that distributed memory exists to provide.
-  \item \textbf{Network communication costs.} Ranks exchange messages through shared memory
-  or the loopback interface, so the latency and bandwidth of a real interconnect, the term
-  $\beta\cdot\mathrm{RTT}$ of the scaling model, and the behaviour of the straggler path over a
-  network are not measured.
-  \item \textbf{A significant end-to-end speedup.} Encoding takes 89\% of query time and runs
-  on the single GPU. With one encoder the end-to-end speedup is bounded at $1.12\times$ for
-  the pipeline and by Amdahl's law for any parallelisation of the remaining stages; a speedup
-  well above $1.1\times$ requires several encoders running in parallel, on several GPUs or
-  nodes.
-\end{itemize}
-
-\subsection{Limitations of the test machine}
-These properties of the Apple M4 laptop (Section~\ref{sec:limits}, L1--L7) bound every
-measured speedup:
-\begin{itemize}
-  \item \textbf{One shared memory bus (L1).} One process reaches 64\,GB/s and two to four
-  together only 73\,GB/s. \emph{Effect:} kernels that stream uncompressed vectors saturate
-  memory within a few cores, so IVF-Flat stops at $2.4\times$ and exact search at $2.3\times$.
-  \item \textbf{Heterogeneous cores that cannot be pinned (L2).} Four performance and six
-  efficiency cores, and no thread or process binding on macOS. \emph{Effect:} every speedup
-  curve drops in slope at $p=5$, efficiency beyond four workers cannot approach~1, and a
-  single run can be twice as slow as another depending on where the scheduler places it.
-  \item \textbf{A single accelerator for the dominant stage (L3).} The encoder runs on the
-  one GPU and did not speed up with larger batches; on the CPU it scales to only $1.8\times$.
-  FAISS's BLAS path uses the shared AMX unit, outside OpenMP's control, and is disabled in the
-  scaling kernel. \emph{Effect:} the end-to-end bound above.
-  \item \textbf{Two OpenMP runtimes in one process (L4).} torch and FAISS each bundle one, and
-  a process that loads both fails with more than one thread. \emph{Effect:} the coordinator and
-  the standalone pipeline run FAISS single-threaded; multi-threaded search is possible only in
-  shard ranks.
-  \item \textbf{Busy-polling MPI ranks (L5).} Idle ranks wait by spinning on their cores.
-  \emph{Effect:} in the serving configuration they compete with the coordinator's threads, and
-  the pipelined MPI run is slower than the sequential one ($0.97\times$).
-  \item \textbf{16\,GB of memory (L6).} \emph{Effect:} the offline build of the
-  171{,}332-document corpus swapped heavily, and larger corpora were not attempted.
-  \item \textbf{No network and an interactive desktop (L7).} \emph{Effect:} no communication
-  cost of a real interconnect is measured, and background load adds noise, most visibly at
-  $p=10$ where no core is idle.
-  \item \textbf{At most ten processing elements.} \emph{Effect:} the curves stop at $p=10$, too
-  few points to fit a scaling law over $p$ or to observe where communication overtakes
-  computation.
-\end{itemize}
-
-\subsection{Methodological limitations}
-\begin{itemize}
-  \item \textbf{Repetitions.} Strong-scaling configurations are the median of five timed
-  passes within one launch, pipeline and repeated-sweep cells the median of three runs, and
-  the transport comparison and the bandwidth probe single runs. Repetitions bound the noise
-  of L2 and L7; they do not remove it, and no confidence intervals are computed.
-  \item \textbf{Queries are corpus passages.} All drivers sample their queries from the
-  corpus with a fixed seed rather than using the BEIR queries, so every query has an exact
-  match in the corpus. Speedups are unaffected, but recall values are those of
-  self-retrieval, in which the cell holding the query's own vector is always probed, and need
-  not carry over to unseen questions.
-  \item \textbf{Recall against an exact index only.} Recall@10 measures fidelity to exact
-  search, not relevance to human judgments (Section~\ref{sec:metrics}).
-  \item \textbf{Two corpora.} \emph{scifact} and \emph{trec-covid} differ in content as well
-  as size, so no effect is attributed to corpus size alone.
-  \item \textbf{Single-client workload.} Queries arrive as a stream from one driver process;
-  throughput under concurrent clients, with arrival processes and admission control, is not
-  established.
-  \item \textbf{Confounded quality sweep.} For the independent-shard serving indexes the
-  recall-versus-$S$ measurements are confounded (Section~\ref{sec:confound}), so no quality
-  effect of shard count is reported for them.
-  \item \textbf{Older single-run data.} The artifact retains the earlier single-run sweeps
-  and overlap measurements, marked as superseded; the 35\% gain at $S=2$ they suggested is
-  not reproduced and is not used in this report (Section~\ref{sec:corpusscale}).
-  \item \textbf{No external baseline.} No comparison against a managed vector database.
-\end{itemize}
-
-\subsection{Architectural limitations}
-\begin{itemize}
-  \item \textbf{The encoder is not parallelised.} Stage~1 runs once on the coordinator; the
-  pipeline overlaps it with the other stages but has no replicated encoder, which is the
-  component the end-to-end bound calls for.
-  \item \textbf{Two Stage-2 decompositions.} The serving pipeline uses independent shard
-  indexes, and the work-preserving two-phase search is implemented only in the scaling
-  kernel, which runs without encoder and reranker. End-to-end runs with the two-phase search
-  are not measured.
-  \item \textbf{Static work division.} Equal shards and equal blocks of queries make the
-  slowest core the pace of every batch on heterogeneous hardware.
-  \item \textbf{BM25 on the coordinator.} Its index is built from the full corpus, so its
-  memory grows with $N$ while every other stage grows with $N/S$.
-  \item \textbf{No acknowledgement on the straggler path.} A cancelled shard is never told
-  that its result was discarded; this is benign on shared memory, not over a network.
-\end{itemize}
-
-\subsection{Future work}
-Each item removes one or more of the limitations above.
-\begin{enumerate}
-  \item \textbf{Multi-node deployment} of the same drivers on a cluster partition
-  (addresses the first two items of Section~\ref{sec:notachievable}, and L1 and L7): each
-  rank gets its own memory system,
-  which tests the prediction that pure MPI overtakes OpenMP for bandwidth-bound kernels, and
-  communication runs over a real network. The drivers already run unchanged under
-  \texttt{mpirun} across hosts.
-  \item \textbf{Replicated encoders} on several GPUs or nodes, with queries distributed over
-  them as a replicated Stage~1 of the pipeline (addresses the third item of
-  Section~\ref{sec:notachievable} and L3).
-  \item \textbf{Two-phase search in the serving pipeline}, so that end-to-end runs use the
-  decomposition whose work and result do not depend on the rank count.
-  \item \textbf{Work division proportional to core speed} or dynamic scheduling of query
-  blocks (removes the efficiency-core step at $p=5$, L2).
-  \item \textbf{Repeated runs with confidence intervals} on an otherwise idle machine, and
-  evaluation with the BEIR queries and human relevance judgments.
-  \item \textbf{A streaming offline build} that reads, embeds and writes in chunks (removes
-  the corpus-size limit, L6), and \textbf{distributed BM25} that scores candidates on the
-  shard that owns them.
-  \item \textbf{WAN emulation} across several RTT conditions to make $\beta$ identifiable, and
-  a \textbf{controlled quality sweep} for independent shard indexes.
-\end{enumerate}
-
-% =====================================================================
-\section{Conclusion}
-% =====================================================================
-This report parallelised the retrieval step of a RAG system built on FAISS. The sequential
-algorithm (encode, coarse quantisation, inverted-list scan, rerank) was decomposed at three
-nested levels: task parallelism, by pipelining the four algorithmically different stages
-over successive micro-batches on separate threads; data parallelism across processes, by
-partitioning the corpus, and with the two-phase IVF search also the centroids, over MPI
-ranks; and data parallelism inside each rank, by splitting the queries of a micro-batch over
-OpenMP threads. Task-dependency and task-interaction graphs make the available concurrency
-and the communication explicit, and the two-phase search keeps the total work and the
-returned scores identical to the sequential search for every rank count.
-
-The main negative result is end-to-end: the parallel retrieval system does not answer
-queries significantly faster than the sequential one. The transformer encoder takes 89\% of
-query time on the single GPU, which bounds the four-stage pipeline at $1.12\times$; it
-measures $1.06\times$, under MPI the pipelined schedule measures $0.97\times$ against the
-sequential one, and the MPI serving path runs at $0.90\times$ the speed of the standalone
-one. A speedup near 1 is a property of the stage balance, not of the pipeline, and a
-significant end-to-end speedup requires parallel encoders, which a single machine with one
-GPU cannot provide.
-
-The retrieval kernel itself scales, and strong scaling on one ten-core Apple M4 shows how
-far. With 8-bit compressed vectors it reaches $5.3\times$ under OpenMP, $5.2\times$ hybrid
-and $3.6\times$ under MPI at ten processing elements, near-linear up to the four performance
-cores. With uncompressed vectors it saturates at $2.4\times$, because one core already draws
-most of the memory bandwidth the performance cores share; on exact search pure MPI stays
-within 8\% of the measured bandwidth ratio up to six ranks and departs from it beyond. The
-higher speedup belongs to the slower solution: compression lengthens the sequential time by
-$4.4\times$, so uncompressed IVF on ten OpenMP threads is the fastest configuration measured,
-0.142\,s per pass of 3{,}840 queries against 0.285\,s for the best compressed one. On one
-machine pure OpenMP is at least as fast as hybrid and pure MPI throughout; the
-distributed-memory decomposition pays its synchronisation costs without the per-node
-bandwidth it exists to exploit.
-
-The evaluation also showed how easily such measurements mislead: an overlap-based speedup
-estimate that counts contention as overlap, a model load inside the timed window, an exact
-recall search subtracted from concurrent wall time, a parameter sweep that couples recall to
-shard count, an MPI protocol violation that a shared-memory transport hides, and a single-run
-sweep whose cold first configuration produced a throughput gain that repeated runs do not
-reproduce. In each case the flawed and the correct configuration produce output of the same
-shape, so the results here rest on stated invariants, sequential baselines and repetitions
-rather than on the plausibility of the numbers.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}

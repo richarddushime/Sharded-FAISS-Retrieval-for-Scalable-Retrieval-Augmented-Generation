@@ -1,0 +1,44 @@
+# Slim image for the strong-scaling kernel (scripts/run_scaling.py) across containers.
+#
+# The kernel loads no encoder, so this image omits torch and sentence-transformers;
+# it is a fraction of the size of docker/Dockerfile and builds in a few minutes.
+# The repository is bind-mounted read-only at /app by docker/compose.scaling.yml.
+#
+#   docker build -f docker/Dockerfile.scaling -t sharded-faiss-scaling:local .
+#
+# NOT a multi-node deployment: every container runs on one host and shares its
+# memory system. See docker/README.multinode.md.
+FROM python:3.12-slim-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        openmpi-bin libopenmpi-dev gcc openssh-server openssh-client \
+    && rm -rf /var/lib/apt/lists/*
+
+# mpi4py is compiled against the image's Open MPI so that mpirun and the Python
+# binding agree on the library.
+RUN pip install --no-cache-dir "numpy>=2,<3" "faiss-cpu==1.13.2" mpi4py
+
+# Key-based root SSH between sibling containers, which Open MPI's default launcher
+# needs to start ranks in other containers. The key is generated at build time and
+# trusted by every container built from this image; compose.scaling.yml publishes
+# no ports, so sshd is reachable only from the private compose network. Do not push
+# this image to a registry.
+RUN mkdir -p /var/run/sshd /root/.ssh \
+    && chmod 700 /root/.ssh \
+    && ssh-keygen -t ed25519 -f /root/.ssh/id_ed25519 -N '' -q \
+    && cp /root/.ssh/id_ed25519.pub /root/.ssh/authorized_keys \
+    && chmod 600 /root/.ssh/authorized_keys /root/.ssh/id_ed25519 \
+    && printf 'Host *\n    StrictHostKeyChecking no\n    UserKnownHostsFile /dev/null\n    LogLevel ERROR\n' \
+       > /root/.ssh/config \
+    && chmod 600 /root/.ssh/config \
+    && sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config \
+    && sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+
+ENV OMPI_ALLOW_RUN_AS_ROOT=1 \
+    OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 \
+    OMPI_MCA_btl_vader_single_copy_mechanism=none \
+    PYTHONPATH=/app/src
+
+WORKDIR /app
+EXPOSE 22
+CMD ["/usr/sbin/sshd", "-D", "-e"]

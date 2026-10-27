@@ -428,6 +428,7 @@ def write_manifest() -> Path:
             "corpus_scale.tex": src("shard_sweep_repeated.jsonl"),
             "scaling.tex": srcs(*scaling_files),
             "pipeline_speedup.tex": src("pipeline_speedup.jsonl"),
+            "docker_scaling.tex": src("docker/scaling_docker_ivf_flat.jsonl"),
         },
     }
     out = OUT_DIR / "figures.manifest.json"
@@ -667,11 +668,64 @@ slow-down of stages under contention as overlap and therefore overstates the gai
     return _write_table("pipeline_speedup.tex", body)
 
 
+
+def table_docker_scaling() -> Path:
+    """Container-per-rank (TCP) against one container (shared memory), IVF-Flat kernel.
+
+    Each configuration is launched several times; the table reports the median over
+    launches of each launch's median pass.
+    """
+    import statistics
+
+    rows = load_jsonl(RESULTS / "docker" / "scaling_docker_ivf_flat.jsonl")
+    groups: dict[tuple[str, int, int], list[dict]] = {}
+    for r in rows:
+        groups.setdefault((r["topology"], r["ranks"], r["threads"]), []).append(r)
+
+    def wall(topo: str, rk: int, th: int) -> float:
+        return statistics.median(r["wall_median_s"] for r in groups[(topo, rk, th)])
+
+    def cells(topo: str, rk: int, th: int) -> str:
+        runs = groups[(topo, rk, th)]
+        comm = statistics.median(
+            sum(r["phases_median_pass_s"][k] for k in ("bcast", "allgather", "gather"))
+            / r["wall_median_s"] for r in runs)
+        return f"{wall(topo, rk, th):.3f} & {wall(topo, 1, 1) / wall(topo, rk, th):.2f} & {100 * comm:.0f}\\%"
+
+    tcp, shm = "docker-per-rank-tcp", "docker-1container-shm"
+    configs = sorted({(rk, th) for (_, rk, th) in groups}, key=lambda c: (c[0] * c[1], c[0]))
+    lines = [f"{rk}$\\times${th} & {cells(tcp, rk, th)} & {cells(shm, rk, th)} \\\\"
+             for rk, th in configs]
+    launches = len(groups[(tcp, 1, 1)])
+    q = rows[0]["queries"]
+    body = f"""\\begin{{table}}[t]
+\\centering
+\\footnotesize
+\\resizebox{{\\columnwidth}}{{!}}{{%
+\\begin{{tabular}}{{lcccccc}}
+\\toprule
+ & \\multicolumn{{3}}{{c}}{{one rank per container (TCP)}} & \\multicolumn{{3}}{{c}}{{one container (shared memory)}} \\\\
+$r\\times t$ & $T$ (s) & $S$ & comm. & $T$ (s) & $S$ & comm. \\\\
+\\midrule
+{chr(10).join(lines)}
+\\bottomrule
+\\end{{tabular}}}}
+\\caption{{Container-per-rank simulation of the IVF-Flat kernel, {q} queries, inside the Docker
+Linux virtual machine: median over {launches} launches, each the median of five timed passes. \\emph{{comm.}} is rank~0's share of a
+pass spent in the collectives, including waiting. All containers share one host, so the
+comparison isolates TCP messaging between isolated ranks, not per-node memory bandwidth.}}
+\\label{{tab:docker}}
+\\end{{table}}
+"""
+    return _write_table("docker_scaling.tex", body)
+
+
 def main() -> None:
     for path in (figure_shard_scaling(), figure_corpus_scale(),
                  figure_speedup(), figure_time_to_solution(), figure_single_machine_limits(),
                  table_probe_confound(), table_transport(),
                  table_corpus_scale(), table_scaling(), table_pipeline_speedup(),
+                 table_docker_scaling(),
                  write_manifest()):
         print(f"wrote {path.relative_to(REPO_ROOT)}")
 
