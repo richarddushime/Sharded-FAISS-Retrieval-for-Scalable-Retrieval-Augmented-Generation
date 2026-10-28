@@ -23,7 +23,7 @@ Flat (exact) & 1.83 & Pure OpenMP & 1.37 & 1.96 & 2.11 & 2.30 & 2.22 & 0.824 & 0
 \end{tabular}}
 \caption{Strong-scaling speedup $T(1)/T(p)$ of the retrieval kernel on \emph{trec-covid}
 ($N=171{,}332$), median of five timed passes after one warm-up pass;
-3840 queries for the IVF indexes and 480 for exact search.
+3{,}840 queries for the IVF indexes and 480 for exact search.
 $T(1)$ and $T(10)$ are absolute times per pass, so speedups compare only within an index.
 Hybrid is 2 ranks $\times$ $p/2$ threads. $e(10)$ is the Karp--Flatt serial
 fraction at $p=10$. Scores are identical to the sequential run for every $p$; document

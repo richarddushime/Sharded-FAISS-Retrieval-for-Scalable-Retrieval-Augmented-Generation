@@ -15,8 +15,8 @@ $r\times t$ & $T$ (s) & $S$ & comm. & $T$ (s) & $S$ & comm. \\
 4$\times$1 & 0.156 & 1.78 & 11\% & 0.136 & 2.02 & 5\% \\
 \bottomrule
 \end{tabular}}
-\caption{Container-per-rank simulation of the IVF-Flat kernel, 1920 queries, inside the Docker
-Linux virtual machine: median over 3 launches, each the median of five timed passes. \emph{comm.} is rank~0's share of a
+\caption{Container-per-rank simulation of the IVF-Flat kernel, 1{,}920 queries, inside the Docker
+Linux virtual machine: median over three launches, each the median of five timed passes. \emph{comm.} is rank~0's share of a
 pass spent in the collectives, including waiting. All containers share one host, so the
 comparison isolates TCP messaging between isolated ranks, not per-node memory bandwidth.}
 \label{tab:docker}

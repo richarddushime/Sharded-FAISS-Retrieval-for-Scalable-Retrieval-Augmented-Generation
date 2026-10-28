@@ -438,6 +438,11 @@ def write_manifest() -> Path:
 
 # LaTeX needs 1{,}589.1 rather than 1,589.1 for correct digit-group spacing
 # in math mode; do the substitution once here rather than in every f-string.
+def _words(n: int) -> str:
+    """Small counts are spelled out in captions, as in the running text."""
+    return {2: "two", 3: "three", 4: "four", 5: "five"}.get(n, str(n))
+
+
 def _tex_num(value: float, decimals: int = 1) -> str:
     return f"{value:,.{decimals}f}".replace(",", "{,}")
 
@@ -486,7 +491,7 @@ $S$ & Docs/shard & Effective \\texttt{{nlist}} & \\% lists probed & Candidates $
 {chr(10).join(lines)}
 \\bottomrule
 \\end{{tabular}}}}
-\\caption{{Two confounds in the shard-count sweep of Table~\\ref{{tab:corpusscale}}.
+\\caption{{Two confounds in the \\emph{{scifact}} shard-count sweep of Table~\\ref{{tab:corpusscale}}.
 \\texttt{{nprobe}} is fixed at {cfg['nprobe']} while the effective \\texttt{{nlist}}
 falls with shard size, so each shard probes a larger fraction of its own data as $S$
 grows; and each shard returns $M={cfg['local_top_m']}$ candidates regardless of $S$, so
@@ -564,7 +569,7 @@ Corpus & $S$ & Recall@10 & search (ms) & p99 (ms) & QPS & QPS range \\\\
 {chr(10).join(rows)}
 \\bottomrule
 \\end{{tabular}}}}
-\\caption{{Shard sweep of the serving path at two corpus scales: median of {n_reps} runs with
+\\caption{{Shard sweep of the serving path at two corpus scales: median of {_words(n_reps)} runs with
 alternating shard order, {n_q} queries each, encoder warmed up, BM25 off. QPS is
 retrieval-only (search and merge). \\emph{{search}} is the time per query summed over all
 shards, which this driver searches in turn on one thread. Recall varies with $S$ under the
@@ -610,7 +615,7 @@ Index & $T(1)$ (s) & Model & $p{{=}}2$ & 4 & 6 & 8 & 10 & $T(10)$ (s) & $e(10)$ 
 \\end{{tabular}}}}
 \\caption{{Strong-scaling speedup $T(1)/T(p)$ of the retrieval kernel on \\emph{{trec-covid}}
 ($N=171{{,}}332$), median of five timed passes after one warm-up pass;
-{q['ivf_flat']} queries for the IVF indexes and {q['flat']} for exact search.
+{_tex_num(q['ivf_flat'], 0)} queries for the IVF indexes and {q['flat']} for exact search.
 $T(1)$ and $T(10)$ are absolute times per pass, so speedups compare only within an index.
 Hybrid is 2 ranks $\\times$ $p/2$ threads. $e(10)$ is the Karp--Flatt serial
 fraction at $p=10$. Scores are identical to the sequential run for every $p$; document
@@ -656,7 +661,7 @@ Mode & $T_\\mathrm{{seq}}$ (s) & $T_\\mathrm{{pipe}}$ (s) & measured & bound & s
 \\bottomrule
 \\end{{tabular}}}}
 \\caption{{Pipeline (task-parallel) speedup, BEIR \\emph{{scifact}}, $S={r0['shards']}$,
-{int(r0['queries'])} queries, median of {reps} runs per cell, encoder warmed up before timing.
+{int(r0['queries'])} queries, median of {_words(reps)} runs per cell, encoder warmed up before timing.
 \\emph{{Measured}} is $T_\\mathrm{{seq}}/T_\\mathrm{{pipe}}$ for the same stage code run
 sequentially and pipelined; \\emph{{bound}} is $\\sum_i t_i/\\max_i t_i$ from the sequential
 stage times; \\emph{{stage-sum/wall}} is the overlap-based estimate
@@ -710,8 +715,8 @@ $r\\times t$ & $T$ (s) & $S$ & comm. & $T$ (s) & $S$ & comm. \\\\
 {chr(10).join(lines)}
 \\bottomrule
 \\end{{tabular}}}}
-\\caption{{Container-per-rank simulation of the IVF-Flat kernel, {q} queries, inside the Docker
-Linux virtual machine: median over {launches} launches, each the median of five timed passes. \\emph{{comm.}} is rank~0's share of a
+\\caption{{Container-per-rank simulation of the IVF-Flat kernel, {_tex_num(q, 0)} queries, inside the Docker
+Linux virtual machine: median over {_words(launches)} launches, each the median of five timed passes. \\emph{{comm.}} is rank~0's share of a
 pass spent in the collectives, including waiting. All containers share one host, so the
 comparison isolates TCP messaging between isolated ranks, not per-node memory bandwidth.}}
 \\label{{tab:docker}}
