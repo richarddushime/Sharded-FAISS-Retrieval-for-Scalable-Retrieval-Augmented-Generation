@@ -488,9 +488,9 @@ count, and the returned scores equal those of the sequential search: the global
 top-$n_\mathrm{probe}$ cells are the top-$n_\mathrm{probe}$ of the per-slice candidates (the
 associativity argument of Section~\ref{sec:aggregation}), and every document lives in exactly
 one rank's lists. All speedups in Section~\ref{sec:strongscaling} use this decomposition. Two
-alternatives were measured and rejected: independent per-rank quantizers with $L/r$ cells and
+simpler decompositions do not keep both properties: independent per-rank quantizers with $L/r$ cells and
 $n_\mathrm{probe}/r$ probes keep the work constant but reduce recall from 0.95 at $r=1$ to 0.80
-at $r=8$, and replicating the full quantizer on every rank multiplies the coarse phase, 39\%
+at $r=8$, and replicating the full quantizer on every rank keeps the result but multiplies the coarse phase, 39\%
 of sequential IVF-Flat search time, by $r$. In both implemented decompositions the search is
 issued as one batched call per micro-batch, which gives the OpenMP threads of Level~3 queries
 to split.
@@ -977,17 +977,16 @@ shard-internal row offsets. Without it, cross-shard merging would compare identi
 different things on different shards, producing plausible but incorrect results with no error
 raised. 
 
-\textbf{Implemented optimisations.} Four choices in the implementation depart from the most
-direct formulation of the pipeline. Aggregation uses the two-level thread-pool merge of
+\textbf{Implemented optimisations.} Aggregation uses the two-level thread-pool merge of
 Section~\ref{sec:aggregation} rather than a sequential merge. Shard search is issued as a
 single batched $(n_q, d)$ call rather than $n_q$ per-query calls, which engages FAISS's OpenMP
 pool once per batch instead of leaving it idle. \texttt{nlist} clamping preserves a trainable
 quantiser on small shards (Section~\ref{sec:correctness-algo}). Bounded inter-stage queues
 decouple the stages so transient slowness in one does not immediately stall its neighbours.
-Three further revisions followed from the measurements: the two-phase search replaced
-independent per-rank quantizers that lost recall (Section~\ref{sec:searchdecomp}), a vectorised
-batch merge replaced the per-query heap merge on rank~0 when it became a serial bottleneck
-(Section~\ref{sec:aggregation}), and returning $M=k$ candidates per shard cut fan-in fivefold
+In the scaling kernel the centroids are partitioned together with the corpus
+(Section~\ref{sec:searchdecomp}), shard candidates are merged with one vectorised sort per
+micro-batch rather than a per-query heap (Section~\ref{sec:aggregation}), and each shard
+returns $M=k$ candidates, a fifth of the serving pipeline's fan-in
 (Section~\ref{sec:communication}).
 
 \textbf{Benchmark drivers.} \texttt{run\_bench\_mpi.py} runs the serving path in standalone
@@ -1064,9 +1063,9 @@ validator that rejects any launch whose rank count does not match the requested 
 Evaluation-only work is excluded: the sweep driver subtracts the exact recall search, and the
 pipeline driver, where that search would run concurrently with encoding, computes recall after
 the timer stops. (ii) One-off initialisation is excluded: the encoder loads its model lazily,
-which inflated early single-run encode times to 20--36\,ms per query against 4--6\,ms in
-steady state, so all drivers encode one batch before timing and the kernel times only passes
-that follow a warm-up. (iii) Speedup is measured against a sequential schedule rather than
+and a load timed with the first batch raises the measured encode time from 4--6\,ms to
+20--36\,ms per query, so all drivers encode one batch before timing and the kernel times only
+passes that follow a warm-up. (iii) Speedup is measured against a sequential schedule rather than
 inferred from $\sum_i T_{\mathrm{stage},i}/T_\mathrm{wall}$, which counts contention-induced
 stage slow-down as overlap and reports $1.13$--$1.19\times$ where the measured speedups are
 $1.06\times$ and $0.97\times$. The scaling-law fit estimates the network term only when the
@@ -1134,8 +1133,8 @@ it, and the two are not compared with each other.
 \subsection{Strong scaling: pure OpenMP, pure MPI and hybrid}\label{sec:strongscaling}
 Fig.~\ref{fig:speedup} plots speedup and efficiency against $p$, and Table~\ref{tab:scaling}
 lists the values together with absolute times. The three index types perform the same
-operation but read very different amounts of memory per unit of arithmetic, and this
-difference organises the results.
+operation but read very different amounts of memory per unit of arithmetic, so the results
+are discussed per index type.
 
 \begin{figure*}[t]
 \centering
@@ -1195,8 +1194,8 @@ without gaining the per-node memory bandwidth that distributed memory provides o
 The Karp--Flatt fractions of the bandwidth-bound kernels, $e(10)=0.35$--$0.79$, far exceed
 the share of the only serial code, rank~0's merge (at most 7.6\% of a pass), which identifies a
 shared-resource limit rather than an Amdahl-type serial fraction. Speedups compare only within
-an index: IVF-SQ8 starts from $T(1)=1.51$\,s, $4.4\times$ the 0.34\,s of IVF-Flat, so the
-highest speedup belongs to the slower solution, and the fastest configuration measured is
+an index: IVF-SQ8 starts from $T(1)=1.51$\,s, $4.4\times$ the 0.34\,s of IVF-Flat, so it has
+the higher speedup but the longer run time, and the fastest configuration measured is
 IVF-Flat on ten OpenMP threads (0.142\,s per pass against 0.285\,s for the best IVF-SQ8
 configuration).
 
@@ -1210,7 +1209,7 @@ analysed below.
 
 \input{tables/pipeline_speedup.tex}
 
-\textbf{Serial dominant stage (measured).} The encoder takes 5.6 of 6.3\,ms per query (89\%)
+\textbf{Serial encoder stage.} The encoder takes 5.6 of 6.3\,ms per query (89\%)
 in the sequential run and executes on the single GPU, at a rate that did not improve with
 batch sizes from 16 to 128. A pipeline can hide everything except its slowest stage, so its
 speedup cannot exceed $6.3/5.6=1.12$. Amdahl's law~\cite{amdahl1967validity} gives the same
@@ -1218,13 +1217,13 @@ limit for any parallelisation of the CPU stages: accelerating the remaining 11\%
 $s$ yields $1/(0.89+0.11/s)$, which is $1.07$ with the $2.4\times$ of the IVF-Flat kernel and
 tends to $1.12$ as $s$ grows.
 
-\textbf{Contention between stages (measured, mechanism inferred).} In the pipelined runs
+\textbf{Contention between stages.} In the pipelined runs
 encoding is 6\% (standalone) and 22\% (MPI) slower than in the sequential runs, and reranking
 8\% and 27\% slower. Two mechanisms are consistent with these measurements but were not
 isolated: the GIL serialises the Python-heavy sections, and the shard ranks busy-poll while
 waiting for the next broadcast, occupying cores that the coordinator's threads need.
 
-\textbf{Communication and merge (measured, minor).} Broadcast and gather cost 0.08\,ms and the
+\textbf{Communication and merge.} Broadcast and gather cost 0.08\,ms and the
 merge 0.03--0.05\,ms per query, so neither explains the result. A significant end-to-end
 speedup requires replicating the encoder over several accelerators or nodes, which the
 single-GPU platform does not provide.
@@ -1242,8 +1241,8 @@ call and, with clamped cell counts and fixed $n_\mathrm{probe}$, examined vector
 Partitioning on one host therefore pays only when shards are searched in parallel
 (Section~\ref{sec:strongscaling}). Single runs are not reliable on the test platform: one of
 three \emph{trec-covid} $S=1$ runs had $2.2\times$ lower throughput, consistent with placement
-on an efficiency core, and an earlier single-run sweep without warm-up, which suggested a 35\%
-gain from $S=1$ to $S=2$, is not reproduced by the repeated sweep and is withdrawn.
+on an efficiency core, so a single run can show a spurious difference between shard counts;
+the reported values are therefore medians of three runs in alternating order.
 
 \subsection{Effect of the MPI transport}\label{sec:transport}
 The container-per-rank topology replaces the shared-memory transport with TCP while holding
@@ -1265,10 +1264,10 @@ containers, and the median speedup falls from $2.02\times$ to $1.78\times$; at t
 topologies are within 2\% ($1.52\times$ and $1.49\times$), and the hybrid $2\times2$
 configuration reaches $2.08\times$ and $1.92\times$.
 Absolute values differ from the native runs because the Docker virtual machine schedules its
-virtual CPUs differently, so only the comparison within this environment is interpreted. The
-experiment shows that messaging between isolated ranks already costs a measurable share of the
-kernel's time at four ranks; it does not test the per-node memory bandwidth of separate
-machines, since all containers share one host.
+virtual CPUs differently, so only the comparison within this environment is interpreted. At
+four ranks, TCP messaging between isolated ranks takes a measurable share of the kernel's
+time. Because all containers share one host, the experiment does not measure the per-node
+memory bandwidth of separate machines.
 
 
 \input{tables/transport.tex}
@@ -1287,14 +1286,13 @@ construction; identifying it requires runs under several emulated RTT conditions
 % =====================================================================
 \section{When Should FAISS Be Distributed?}\label{sec:whendistribute}
 % =====================================================================
-The measurements separate three effects. \textbf{Partitioning alone brings no speed}: with
-shards searched in sequence, throughput falls at both corpus scales
-(Section~\ref{sec:corpusscale}). \textbf{Parallel resources bring speed up to the resource
-they share}: concurrent search reaches $5.3\times$ for a compute-dense index but at most
-$2.4\times$ for uncompressed vectors, whose scan saturates the shared memory system
-(Section~\ref{sec:strongscaling}). \textbf{End-to-end gains are bounded by the search share of
-query time}: with encoding at 89\%, accelerating search cannot exceed $1.12\times$
-(Section~\ref{sec:pipespeedup}). These observations give a decision procedure:
+The measurements distinguish three effects. With shards searched in sequence, partitioning
+lowers throughput at both corpus scales (Section~\ref{sec:corpusscale}). With shards or
+queries processed concurrently, the retrieval kernel reaches $5.3\times$ for a compute-dense
+index but at most $2.4\times$ for uncompressed vectors, whose scan saturates the shared memory
+system (Section~\ref{sec:strongscaling}). End-to-end gains are bounded by the share of query
+time spent in search: with encoding at 89\%, accelerating search cannot exceed $1.12\times$
+(Section~\ref{sec:pipespeedup}). These results suggest the following guidelines:
 \begin{itemize}
   \item \textbf{Memory first.} If the index does not fit in one node's memory, partitioning
   across nodes is a feasibility requirement rather than an optimisation.
@@ -1379,7 +1377,7 @@ Task-dependency and task-interaction graphs make the concurrency and the communi
 explicit, and the two-phase IVF search keeps the work and the returned scores identical to the
 sequential search for every rank count.
 
-The retrieval kernel scales: with 8-bit vectors it reaches $5.3\times$ (OpenMP), $5.2\times$
+With 8-bit vectors the retrieval kernel reaches $5.3\times$ (OpenMP), $5.2\times$
 (hybrid) and $3.6\times$ (MPI) on ten processing elements, whereas uncompressed vectors
 saturate the shared memory bandwidth at $2.4\times$ and remain the faster solution in absolute
 time. On a single host pure OpenMP is at least as fast as hybrid and pure MPI. The end-to-end
@@ -1400,132 +1398,88 @@ baselines and repetitions.
 % =====================================================================
 \section{Profiling and Bottleneck Analysis}\label{sec:profiling}
 % =====================================================================
-Section~\ref{sec:results} measured the pipeline through its own wall-clock
-instrumentation. This section measures it again with an independent instrument, a
-deterministic call-graph profiler, and asks whether the two agree.
+This section measures the serving path with an instrument independent of the wall-clock
+stage timers of Section~\ref{sec:results}.
 
 \subsection{Profiling methodology}\label{sec:prof-method}
-\texttt{gprof} instruments compiled binaries through the compiler's \texttt{-pg} flag, and
-this application contains no compiled sources: it is 29 Python modules. Its one native
-component, FAISS, is consumed as a prebuilt wheel, so instrumenting it would require
-rebuilding FAISS from source and thereby changing the binary under measurement.\footnote{The
-course plan specifies \texttt{gprof}; it is inapplicable here for this reason, and no
-\texttt{gprof} run is reported.} Profiling therefore uses Python's \texttt{cProfile}, a
-deterministic call-level profiler that provides a comparable decomposition for this stack,
-attributing self and cumulative time per function and per call edge. It is not equivalent to
-\texttt{gprof}: it observes interpreter frames rather than machine-level call sites, adds
-substantially more overhead, and cannot see inside the native library. The call graphs are
-rendered with \texttt{gprof2dot} and Graphviz, which read \texttt{pstats} natively.
+The application consists of Python modules and the prebuilt FAISS library, so it is profiled
+with Python's deterministic profiler \texttt{cProfile}, which records self and cumulative
+time per function and per caller--callee edge and stores them in \texttt{pstats} files. The
+call graph of Fig.~\ref{fig:callgraph} is produced from those files by \texttt{gprof2dot},
+which converts \texttt{pstats} data into a Graphviz graph (nodes above 5\% and edges above 3\%
+of total time), rendered with Graphviz \texttt{dot}.
 
-Two sources of contamination affect a profile taken over the benchmark script as a whole.
-Roughly 38\% of samples fall in \texttt{importlib} (the interpreter loading torch,
-transformers and FAISS) and roughly 55\% in \texttt{\_ssl.\_SSLSocket.read}, the model hub
-revalidating its cache over the network. Both are real costs, but neither is retrieval, and
-attributing either to a pipeline stage would reproduce the class of measurement error
-described in Section~\ref{sec:correctness}. The profiling driver therefore completes all
-imports, warms the embedding model and pins offline mode \emph{before} enabling the
-profiler, so the reported attribution covers the steady-state query path only.
-
-Profiled configuration: BEIR \emph{scifact}, 200 queries, $k=10$, $M=50$, IVF-Flat with
-$\mathtt{nprobe}=16$, merge threads $T=4$, BM25 enabled, $\mathtt{OMP\_NUM\_THREADS}=1$,
-standalone pipeline at $S \in \{1,2,4\}$.
+A profile of the whole benchmark script is dominated by work that is not retrieval: about
+38\% in \texttt{importlib} (loading torch, transformers and FAISS) and about 55\% in network
+reads by the model hub revalidating its cache. The profiling driver therefore completes all
+imports, warms the embedding model and sets offline mode before starting the profiler, so
+the profile covers the steady-state query path only. Profiled configuration: BEIR
+\emph{scifact}, 200 queries, $k=10$, $M=50$, IVF-Flat with $\mathtt{nprobe}=16$, merge threads
+$T=4$, BM25 enabled, $\mathtt{OMP\_NUM\_THREADS}=1$, standalone pipeline at $S \in \{1,2,4\}$.
 
 \subsection{Results}
 Table~\ref{tab:hotspots} gives the share of profiled self time by pipeline stage, and
-Fig.~\ref{fig:callgraph} the \texttt{gprof2dot} call graph at $S=4$.
+Fig.~\ref{fig:callgraph} the call graph at $S=4$.
 
 \input{tables/profile_hotspots.tex}
 
 \begin{figure}[t]
 \centering
 \includegraphics[width=\columnwidth]{figures/callgraph_s4.pdf}
-\caption{\texttt{gprof2dot} call graph at $S=4$, trimmed to nodes above 5\% inclusive
-time. Each node shows inclusive time, self time in parentheses, and call count. The
-dominant path is \texttt{bench\_sharded\_standalone} $\to$ \texttt{encode\_texts}
-(66.8\%) $\to$ the transformer's device synchronisation (49.9\% self, 4 calls); BM25
-reranking forms the second branch (14.8\%). FAISS search falls below the 5\% threshold
-and does not appear. The untrimmed graph is committed alongside it.}
+\caption{Call graph at $S=4$ from the \texttt{cProfile} data, rendered with
+\texttt{gprof2dot} and trimmed to nodes above 5\% of total time. Each node shows inclusive
+time, self time in parentheses, and call count. The dominant path is
+\texttt{bench\_sharded\_standalone} $\to$ \texttt{encode\_texts} (66.8\%) $\to$ the
+transformer's device synchronisation (49.9\% self, 4 calls); BM25 reranking forms the second
+branch (14.8\%). FAISS search falls below the threshold and does not appear.}
 \label{fig:callgraph}
 \end{figure}
 
-Four observations follow, the last of which bounds how the search attribution should be
-read.
+\textbf{Encoding dominates.} Stage~1 holds $\approx$71\% of self time at every shard count,
+almost all of it in the frame where the transformer's output is copied back from the GPU
+(49.9\% self over 4 calls): the CPU thread waits while the GPU computes. This agrees with the
+89\% measured by the stage timers (Section~\ref{sec:pipespeedup}).
 
-\textbf{Encoding dominates, on a second instrument.} Stage~1 holds
-$\approx$71\% of self time at every shard count, almost all of it in a single frame,
-the synchronisation point where the transformer's output is copied back from the GPU
-(49.9\% self over 4 calls): the CPU thread is waiting for the GPU, which is where Stage~1
-actually computes. Section~\ref{sec:pipespeedup} reports the same conclusion from
-wall-clock stage timers (89\% of query time). Two independent instruments agreeing on the dominant cost is stronger evidence than
-either alone.
+\textbf{FAISS search is small, but its share rises with $S$.} Search accounts for 2.9\%, 3.0\%
+and 3.9\% at $S = 1, 2, 4$: each shard's index is smaller, but the number of search calls per
+query grows with $S$ and the per-call overhead does not shrink, which is the mechanism behind
+the shard-sweep result of Section~\ref{sec:corpusscale}.
 
-\textbf{FAISS search is not the dominant cost, but its share rises with $S$.} Search
-accounts for 2.9\%, 3.0\% and 3.9\% at $S = 1, 2, 4$. It is not the bottleneck at this corpus
-size, yet its relative contribution grows as shards are added, and that direction is what
-matters: each shard's index is smaller, but the number of search calls per query grows with
-$S$ while per-call overhead does not shrink proportionally. At this corpus size, sharding
-adds search calls faster than it removes search work, which is why throughput does not
-improve. This is the mechanism behind the shard-sweep result of
-Section~\ref{sec:corpusscale}, observed directly.
+\textbf{Aggregation is negligible.} \texttt{parallel\_merge\_topk} takes 0.7\% inclusive and
+no measurable self time, so at these shard counts the two-level merge of
+Section~\ref{sec:aggregation} optimises a stage with no measurable cost.
 
-\textbf{Aggregation is free at these shard counts.} \texttt{parallel\_merge\_topk} is
-0.7\% inclusive and rounds to zero self time. The two-level merge of
-Section~\ref{sec:aggregation} provides an asymptotic reduction in merge work, from
-$O(SM\log k)$ to $O((S/T)M\log k)$, but the profile shows that at these shard counts it
-optimises a stage carrying no measurable cost. The construction is sound and the measurement
-says it is not yet needed.
-
-\textbf{The evaluation gold search cannot be separated by function-level profiling.}
-FAISS search call counts are exactly $200 \times (S+1)$: 400, 600 and 1{,}000 at
-$S = 1, 2, 4$. The ``$+1$'' is the exact-index search used only to compute recall. It
-invokes the \emph{same} function as production shard search, so the profiler pools them:
-50\%, 33\% and 20\% of profiled search calls are evaluation-only. The benchmark's own
-wall-clock instrumentation does separate them
-(Section~\ref{sec:correctness}), so the two instruments disagree here by construction.
-This is the measurement-attribution problem of Section~\ref{sec:correctness} observed through
-a different instrument, and it is why Stage~2's share in Table~\ref{tab:hotspots} is an
-upper bound on production search cost while remaining a lower bound on total FAISS cost
-for the reason given below.
+\textbf{Evaluation search is pooled with production search.} FAISS search is called exactly
+$200 \times (S+1)$ times (400, 600 and 1{,}000); the extra call per query is the exact search
+used only for recall, which uses the same function, so 50\%, 33\% and 20\% of the profiled
+search calls are evaluation-only. Stage~2's share is therefore an upper bound on production
+search cost, whereas the stage timers exclude this search (Section~\ref{sec:correctness}).
 
 \subsection{Bottleneck classification}
-The evidence supports two classifications and explicitly refuses three.
-
-The \textbf{serial bottleneck is dominant}: Stage~1 at $\approx$71\%, invariant in $S$.
-Encoding is not sharded and executes once per batch on the coordinator, so no shard count
-reduces it, which is why measured throughput does not improve with $S$. Secondary is a
-\textbf{computation-bound} region inside Stage~4, the BM25 inner loops
-(8.1\% and 5.3\% self time), dense Python loops over token bags.
-
-Memory-bound, communication-bound and synchronisation-bound behaviour are \emph{not}
-classified. \texttt{cProfile} observes Python frames only: it cannot
-see cache behaviour, these are single-process profiles with no MPI ranks, and FAISS's
-internal OpenMP barriers are invisible to it. Asserting those categories from this
-evidence would be unsupported: this instrument does not reach them.
+The dominant bottleneck is the serial encoder, $\approx$71\% of self time and independent of
+$S$, because encoding is not sharded. The secondary hotspot is computation in Stage~4, the
+BM25 inner loops (8.1\% and 5.3\% self time), which are interpreted Python loops over token
+bags. Memory-, communication- and synchronisation-bound behaviour is not classified, because
+\texttt{cProfile} does not observe it (Section~\ref{sec:proflim}).
 
 \subsection{Optimisation opportunities}
-Ranked by measured share, none implemented; this establishes a baseline.
-\textbf{Priority 1} is Stage~1 encoding ($\approx$71\%, serial): larger query batches, a
-smaller or quantised encoder, encoders replicated on additional accelerators, or embedding
-cache reuse. \textbf{Priority 2}
-is BM25 index construction, 11.7\% of the profile as a one-off charged to every benchmark
-run; persisting the built index would remove it from the query path entirely.
-\textbf{Priority 3} is BM25 per-document scoring (8.1\% self over 2{,}000 calls), which
-could be vectorised as a sparse matrix product or distributed across shard ranks, the
-latter also removing the coordinator memory bound listed in
-Section~\ref{sec:limitations}. Each would be validated by re-profiling and confirming the
-targeted stage's share falls with recall@10 unchanged.
+Ranked by measured share (none implemented): (1) Stage~1 encoding, through larger query
+batches, a smaller or quantised encoder, encoders replicated on additional accelerators, or
+embedding caching; (2) BM25 index construction, 11.7\% of the profile and charged to every
+run, which a persisted index would remove; (3) BM25 per-document scoring (8.1\% self over
+2{,}000 calls), which could be vectorised as a sparse matrix product or distributed to the
+shard ranks, the latter also removing the coordinator memory bound of
+Section~\ref{sec:limitations}.
 
-\subsection{Profiling limitations}
-\texttt{cProfile} sees Python frames only, so time inside FAISS's C++ appears as a single
-built-in entry and Stage~2's share is a \emph{lower bound} on true FAISS cost. Profiling
-inflates runtime by roughly $2.1\times$ (621~QPS profiled against a median of 1{,}317~QPS
-unprofiled over three runs at $S=4$), so the shares are meaningful but the absolute
-times are not comparable with Section~\ref{sec:results}'s tables. Deterministic
-instrumentation overweights frequently-called functions relative to sampling profilers.
-And these are standalone-mode, single-process, single-run profiles at one OpenMP thread:
-no MPI communication, synchronisation or intra-rank thread scaling appears anywhere in
-this analysis, and the profiling is not claimed to provide complete distributed
-performance information.
+\subsection{Profiling limitations}\label{sec:proflim}
+\texttt{cProfile} observes Python frames only: time inside FAISS's C++ code appears as one
+built-in entry, so Stage~2's share is a lower bound on true FAISS cost, and cache behaviour,
+OpenMP barriers and MPI communication are invisible. Profiling inflates runtime by roughly
+$2.1\times$ (621~QPS profiled against a median of 1{,}317~QPS unprofiled over three runs at
+$S=4$), so the shares are meaningful but the absolute times are not comparable with
+Section~\ref{sec:results}. Deterministic instrumentation also overweights frequently called
+functions relative to sampling profilers. The profiles are single runs of the single-process
+standalone pipeline with one OpenMP thread.
 
 \bibliographystyle{IEEEtran}
 \bibliography{references}
