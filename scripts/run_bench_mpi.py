@@ -48,6 +48,16 @@ Straggler timeout (--timeout-s > 0)
   Uses MPI point-to-point isend/irecv so shard sends are non-blocking.
   Coordinator polls with Request.test() until deadline, then cancels
   remaining requests (stragglers get None → excluded from merge).
+
+Replicated encoders (--encoder-ranks E > 0, pipelined only)
+────────────────────────────────────────────────────────────
+  World ranks S+1..S+E are CPU encoder replicas (data parallelism over query
+  batches). _encoder_owner() assigns each batch statically: a --gpu-share fraction
+  stays on the coordinator's GPU thread, the rest is dealt round-robin to the
+  replicas, which send (vectors, encode time) point-to-point with tag = batch id.
+  Search collectives run on a sub-communicator of the coordinator and shard ranks,
+  so the replicas never take part in bcast/gather; the coordinator still issues
+  every MPI call from its main thread.
   This path deliberately avoids comm.gather() entirely on both sides —
   gather() is a blocking collective that needs every rank (including
   root) to call it in lockstep, and the coordinator only wants to wait
@@ -61,6 +71,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import queue
 import threading
 import time
@@ -91,6 +102,21 @@ def _load_query_texts(index_root: Path, shard_0_dir: Path, n: int, seed: int) ->
     rng = np.random.default_rng(seed)
     chosen = rng.choice(meta0, size=min(n, len(meta0)), replace=False)
     return [json.loads(line)["text"] for line in chosen]
+
+
+_START_TAG = 32000  # above any batch id used as a tag for encoded vectors
+
+
+def _encoder_owner(bid: int, gpu_share: float, first_rank: int, replicas: int) -> int | None:
+    """World rank that encodes batch bid, or None for the coordinator's GPU.
+
+    GPU batches are spread evenly through the sequence rather than taken as a prefix,
+    so the coordinator, which consumes batches in order, waits on neither side.
+    """
+    if replicas == 0 or int((bid + 1) * gpu_share + 1e-9) > int(bid * gpu_share + 1e-9):
+        return None
+    cpu_index = bid - int(bid * gpu_share + 1e-9)
+    return first_rank + cpu_index % replicas
 
 
 def _batched(lst: list, size: int):
@@ -162,6 +188,10 @@ def _report(
         "use_rerank": args.use_rerank,
         "omp_threads": args.omp_threads,
         "encoder_device": device,
+        "encoder_ranks": args.encoder_ranks,
+        "gpu_share": args.gpu_share if args.encoder_ranks else 1.0,
+        "encode_queue_depth": args.encode_queue_depth,
+        "mpi_yield_when_idle": os.environ.get("OMPI_MCA_mpi_yield_when_idle", "0"),
         "mean_recall_at_k": float(np.mean(recalls)),
         "p50_ms": float(np.percentile(lat, 50)),
         "p99_ms": float(np.percentile(lat, 99)),
@@ -336,7 +366,7 @@ def _run_standalone(args: argparse.Namespace) -> None:
 def _run_mpi_coordinator(
     comm, topo: MpiTopology, args: argparse.Namespace,
     encoder: Encoder, gold, query_texts: list[str],
-    all_texts: list[str], gold_ids: np.ndarray,
+    all_texts: list[str], gold_ids: np.ndarray, world=None,
 ) -> None:
     """
     Coordinator rank: Stage 1 and Stages 3-4 locally, Stage 2 on the shard ranks.
@@ -357,6 +387,12 @@ def _run_mpi_coordinator(
     # the model load must stay outside the timed window.
     encoder.encode_texts(batches[0], batch_size=len(batches[0]))
     device = encoder.resolved_device
+    first_replica = topo.shard_count + 1
+    if args.encoder_ranks:
+        device = f"{device}+{args.encoder_ranks}cpu"
+
+    def owner(bid: int) -> int | None:
+        return _encoder_owner(bid, args.gpu_share, first_replica, args.encoder_ranks)
 
     final_ids: dict[tuple[int, int], np.ndarray] = {}
     q_vecs_by_batch: dict[int, np.ndarray] = {}
@@ -412,6 +448,8 @@ def _run_mpi_coordinator(
         q_vecs_by_batch[bid] = q_vecs
 
     t_wall_start = time.perf_counter()
+    for r in range(first_replica, first_replica + args.encoder_ranks):
+        world.send(None, dest=r, tag=_START_TAG)
     if args.schedule == "sequential":
         for bid, batch in enumerate(batches):
             q_vecs, t_enc = encode(batch)
@@ -423,9 +461,9 @@ def _run_mpi_coordinator(
 
         def encoder_worker() -> None:
             for bid, batch in enumerate(batches):
-                q_vecs, t_enc = encode(batch)
-                enc_q.put((bid, batch, q_vecs, t_enc))
-            enc_q.put(None)
+                if owner(bid) is None:
+                    q_vecs, t_enc = encode(batch)
+                    enc_q.put((bid, batch, q_vecs, t_enc))
 
         def merger_worker() -> None:
             while (item := res_q.get()) is not None:
@@ -438,8 +476,11 @@ def _run_mpi_coordinator(
         merg_thread = threading.Thread(target=merger_worker, name="Merg", daemon=True)
         enc_thread.start()
         merg_thread.start()
-        while (item := enc_q.get()) is not None:
-            bid, batch, q_vecs, t_enc = item
+        for bid, batch in enumerate(batches):
+            if (src := owner(bid)) is None:
+                _, _, q_vecs, t_enc = enc_q.get()
+            else:
+                q_vecs, t_enc = world.recv(source=src, tag=bid)
             per_query, t_fanout, t_gather = round_trip(q_vecs, bid)
             res_q.put((bid, batch, q_vecs, per_query, t_enc, t_fanout, t_gather))
         res_q.put(None)
@@ -454,6 +495,32 @@ def _run_mpi_coordinator(
 
     recalls = _recalls_in_order(gold, args.k, q_vecs_by_batch, final_ids)
     _report(args, "mpi", ps, recalls, latencies_ms, device)
+
+
+# ─── MPI encoder replica path ──────────────────────────────────────────────────
+
+def _run_mpi_encoder(world, args: argparse.Namespace) -> None:
+    """CPU encoder replica: encode the batches _encoder_owner() assigns to this rank
+    and stream them to the coordinator once its timed window opens."""
+    import torch
+
+    torch.set_num_threads(1)
+    rank = world.Get_rank()
+    texts = _load_query_texts(args.index_root, args.index_root / "shard_0000",
+                              args.queries, args.seed)
+    batches = list(_batched(texts, args.mpi_batch))
+    mine = [b for b in range(len(batches))
+            if _encoder_owner(b, args.gpu_share, args.shards + 1, args.encoder_ranks) == rank]
+    encoder = Encoder(model_name=args.model, device="cpu")
+    encoder.encode_texts(batches[0], batch_size=len(batches[0]))  # warm-up: model load
+    world.recv(source=0, tag=_START_TAG)
+    reqs = []
+    for bid in mine:
+        with Timer() as t:
+            vecs = encoder.encode_texts(batches[bid], batch_size=len(batches[bid]))
+        reqs.append(world.isend((vecs, t.dt), dest=0, tag=bid))
+    for req in reqs:
+        req.wait()
 
 
 # ─── MPI shard path ────────────────────────────────────────────────────────────
@@ -539,6 +606,11 @@ def main() -> None:
     ap.add_argument("--device", type=str, default=None,
                     help="encoder device (cpu, mps, cuda); default lets sentence-transformers "
                          "choose, which is the Apple GPU (mps) on the reference machine")
+    ap.add_argument("--encoder-ranks", type=int, default=0,
+                    help="extra ranks after the shard ranks that encode on the CPU "
+                         "(pipelined schedule only)")
+    ap.add_argument("--gpu-share", type=float, default=0.5,
+                    help="with --encoder-ranks, fraction of batches the coordinator encodes")
     ap.add_argument("--json-out", type=Path, default=None,
                     help="append one JSON result row to this file")
     args = ap.parse_args()
@@ -561,7 +633,17 @@ def main() -> None:
     if comm is None:
         raise SystemExit("mpi4py unavailable; run as plain script for standalone mode.")
 
-    topo = MpiTopology(world_size=world_size, world_rank=world_rank, shard_count=args.shards)
+    world = comm
+    if args.encoder_ranks:
+        if args.schedule != "pipelined":
+            raise SystemExit("--encoder-ranks requires --schedule pipelined")
+        is_replica = world_rank > args.shards
+        comm = world.Split(1 if is_replica else 0, world_rank)
+        if is_replica:
+            _run_mpi_encoder(world, args)
+            return
+    topo = MpiTopology(world_size=comm.Get_size(), world_rank=comm.Get_rank(),
+                       shard_count=args.shards)
     topo.validate()
 
     encoder = Encoder(model_name=args.model, device=args.device)
@@ -609,7 +691,7 @@ def main() -> None:
     # ── Dispatch ──────────────────────────────────────────────────────────────
     if topo.is_coordinator:
         _run_mpi_coordinator(
-            comm, topo, args, encoder, gold, query_texts, all_texts, gold_ids
+            comm, topo, args, encoder, gold, query_texts, all_texts, gold_ids, world
         )
     else:
         _run_mpi_shard(comm, topo, args, shard_index)
