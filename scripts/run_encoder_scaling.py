@@ -5,7 +5,8 @@ The encoder dominates query time (Stage 1). This driver splits a fixed set of qu
 texts evenly over r ranks; each rank encodes its slice on the CPU with one torch
 thread, and the time is taken between barriers after a warm-up, so the aggregate
 rate is that of r independent encoder replicas. With --device mps (one rank) it
-measures the single GPU for comparison.
+measures the single GPU for comparison; with --gpu-share f, rank 0 encodes the fraction
+f on the GPU and the other ranks split the rest on the CPU.
 
     mpirun -np 4 python scripts/run_encoder_scaling.py --out results/raw/encoder_scaling.jsonl
     python scripts/run_encoder_scaling.py --device mps --out results/raw/encoder_scaling.jsonl
@@ -51,8 +52,8 @@ def main() -> None:
     texts = [json.loads(lines[i])["text"] for i in rng.choice(len(lines), args.queries, replace=False)]
     device = args.device
     if args.gpu_share > 0:
-        # Static split proportional to the measured per-device rates, so the GPU and the
-        # CPU replicas finish at about the same time.
+        # Static split: chosen from the measured per-device rates, the GPU share lets the
+        # GPU and the CPU replicas finish at about the same time.
         n_gpu = round(args.queries * args.gpu_share)
         if rank == 0:
             mine, device = texts[:n_gpu], "mps"

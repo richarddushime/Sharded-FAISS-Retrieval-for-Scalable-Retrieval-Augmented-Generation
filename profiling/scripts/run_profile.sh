@@ -26,7 +26,7 @@ OUT_TEXT="profiling/results/text"
 mkdir -p "$OUT_PSTATS" "$OUT_TEXT"
 
 # Single OpenMP thread during profiling: cProfile serialises Python-level frames
-# anyway, and pinning threads keeps the attribution between runs comparable.
+# anyway, and a fixed thread count keeps the attribution comparable between runs.
 # KMP_DUPLICATE_LIB_OK works around the torch/faiss OpenMP clash on macOS.
 export OMP_NUM_THREADS=1
 export KMP_DUPLICATE_LIB_OK=TRUE

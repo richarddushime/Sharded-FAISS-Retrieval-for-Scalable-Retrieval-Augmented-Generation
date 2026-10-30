@@ -10,9 +10,8 @@ set -euo pipefail
 #     N>=100k scaling target. First run downloads + embeds the full corpus,
 #     which takes a while on CPU (~171k docs to embed); cached under
 #     ${DATA_DIR} after.
-#   BEIR_DATASET=scifact — offline-friendly backup: ~5k docs, downloads and
-#     embeds in well under a minute, useful when trec-covid's size/download
-#     time is impractical (e.g. CI, low-bandwidth links).
+#   BEIR_DATASET=scifact — smaller alternative: ~5k docs that download and embed
+#     in under a minute, for CI or slow links.
 #   BEIR_MAX_DOCS — optional cap passed through to scripts/ingest_beir.py
 #     --max-docs, to shrink BEIR_DATASET without switching datasets.
 # Any other BEIR dataset name also works (see: python scripts/ingest_beir.py --list).

@@ -1,35 +1,58 @@
 {
   "figures": {
-    "corpus_scale.pdf": {
-      "source": "results/raw/shard_sweep_repeated.jsonl",
-      "source_sha256": "f80adb43e0df05c9241827e51321b4d80c1d988b7d721e347f2eb67190edc084"
-    },
-    "scifact_scaling.pdf": {
-      "plotted": [
+    "single_machine_limits.pdf": {
+      "plotted_gflop_s": [
         {
-          "qps": 1589.0943,
-          "recall_at_10": 0.9655,
-          "shards": 1
+          "gflop_s": 23.805,
+          "intensity": 0.5,
+          "kind": "ivf_flat",
+          "threads": 1,
+          "title": "IVF-Flat"
         },
         {
-          "qps": 1535.4003,
-          "recall_at_10": 0.986,
-          "shards": 2
+          "gflop_s": 46.222,
+          "intensity": 0.5,
+          "kind": "ivf_flat",
+          "threads": 10,
+          "title": "IVF-Flat"
         },
         {
-          "qps": 1445.3637,
-          "recall_at_10": 0.9975,
-          "shards": 4
+          "gflop_s": 3.568,
+          "intensity": 2.0,
+          "kind": "ivf_sq8",
+          "threads": 1,
+          "title": "IVF-SQ8"
+        },
+        {
+          "gflop_s": 19.486,
+          "intensity": 2.0,
+          "kind": "ivf_sq8",
+          "threads": 10,
+          "title": "IVF-SQ8"
+        },
+        {
+          "gflop_s": 34.479,
+          "intensity": 0.5,
+          "kind": "flat",
+          "threads": 1,
+          "title": "Flat (exact)"
+        },
+        {
+          "gflop_s": 76.666,
+          "intensity": 0.5,
+          "kind": "flat",
+          "threads": 10,
+          "title": "Flat (exact)"
         }
       ],
-      "recall_target": 0.92,
-      "source": "results/raw/scifact_bench.jsonl",
-      "source_sha256": "eb0265a32dc32c8d87d8ad607156bf258a91cc1591f6aea208ed10ced23e6a75"
-    },
-    "single_machine_limits.pdf": {
       "sources": {
         "results/raw/bandwidth_probe.jsonl": "52ce4abb3fd52a82472483701750f5140ce98a126d4832501a4b28fb1f59c441",
-        "results/raw/scaling_ivf_sq8.jsonl": "ee9d148153b040ad06ef333c127227581c1e7520d228319beb54551c4a5f2374"
+        "results/raw/compute_probe.json": "7a63ae32c70ceff54212fb0415d68034f47e2fd3e65d506bdd904bca6fdd859a",
+        "results/raw/scaling_flat.jsonl": "adfca008152b66794b56e0cbb58e8e65866d1e2955ef91b75eb6086d80118a58",
+        "results/raw/scaling_ivf_flat.jsonl": "5dbcf8af66c65203e9b908529229779e01a6bbecc4f289b13c302d3bfc9d27e5",
+        "results/raw/scaling_ivf_sq8.jsonl": "ee9d148153b040ad06ef333c127227581c1e7520d228319beb54551c4a5f2374",
+        "results/raw/weak_scaling_ivf_flat.jsonl": "a104f9b3d6e25c7c9f8b3cdaf0bbbe44b329623f4a0c48600f9d3a349b5326d1",
+        "results/raw/weak_scaling_ivf_sq8.jsonl": "b43ce9d051a2e24f22671babab3235433d1ac1abc91f260969509f69d97ea525"
       }
     },
     "speedup_curves.pdf": {
@@ -146,102 +169,6 @@
         "results/raw/scaling_ivf_flat.jsonl": "5dbcf8af66c65203e9b908529229779e01a6bbecc4f289b13c302d3bfc9d27e5",
         "results/raw/scaling_ivf_sq8.jsonl": "ee9d148153b040ad06ef333c127227581c1e7520d228319beb54551c4a5f2374"
       }
-    },
-    "time_to_solution.pdf": {
-      "plotted_wall_median_s": {
-        "flat": {
-          "Hybrid (2 ranks $\\times$ $p/2$ threads)": [
-            1.729,
-            1.2947,
-            1.0849,
-            1.083,
-            1.1723
-          ],
-          "Pure MPI ($p$ ranks $\\times$ 1 thread)": [
-            1.8323,
-            1.729,
-            1.7271,
-            1.7191,
-            1.3167,
-            1.1274,
-            1.2914,
-            1.2158
-          ],
-          "Pure OpenMP (1 rank $\\times$ $p$ threads)": [
-            1.8323,
-            1.3412,
-            1.0795,
-            0.9327,
-            0.9482,
-            0.8669,
-            0.795,
-            0.8244
-          ]
-        },
-        "ivf_flat": {
-          "Hybrid (2 ranks $\\times$ $p/2$ threads)": [
-            0.2479,
-            0.2239,
-            0.1619,
-            0.1547,
-            0.1507
-          ],
-          "Pure MPI ($p$ ranks $\\times$ 1 thread)": [
-            0.3413,
-            0.2479,
-            0.2286,
-            0.2433,
-            0.2339,
-            0.2252,
-            0.2324,
-            0.2772
-          ],
-          "Pure OpenMP (1 rank $\\times$ $p$ threads)": [
-            0.3413,
-            0.2613,
-            0.2276,
-            0.2088,
-            0.1756,
-            0.152,
-            0.1463,
-            0.142
-          ]
-        },
-        "ivf_sq8": {
-          "Hybrid (2 ranks $\\times$ $p/2$ threads)": [
-            0.7844,
-            0.4436,
-            0.404,
-            0.3226,
-            0.2925
-          ],
-          "Pure MPI ($p$ ranks $\\times$ 1 thread)": [
-            1.5059,
-            0.7844,
-            0.544,
-            0.4455,
-            0.516,
-            0.4739,
-            0.4187,
-            0.4139
-          ],
-          "Pure OpenMP (1 rank $\\times$ $p$ threads)": [
-            1.5059,
-            0.8088,
-            0.5629,
-            0.4374,
-            0.4498,
-            0.3948,
-            0.3203,
-            0.2855
-          ]
-        }
-      },
-      "sources": {
-        "results/raw/scaling_flat.jsonl": "adfca008152b66794b56e0cbb58e8e65866d1e2955ef91b75eb6086d80118a58",
-        "results/raw/scaling_ivf_flat.jsonl": "5dbcf8af66c65203e9b908529229779e01a6bbecc4f289b13c302d3bfc9d27e5",
-        "results/raw/scaling_ivf_sq8.jsonl": "ee9d148153b040ad06ef333c127227581c1e7520d228319beb54551c4a5f2374"
-      }
     }
   },
   "generated_by": "paper/gen_assets.py",
@@ -254,13 +181,23 @@
       "source": "results/raw/docker/scaling_docker_ivf_flat.jsonl",
       "source_sha256": "d03d8d95827a7e88016d4188f2ca44869015e523bfd02017e9730c43454a5d5b"
     },
+    "encoder_scaling.tex": {
+      "source": "results/raw/encoder_scaling.jsonl",
+      "source_sha256": "6819e3ce47e0c9bc246741cf502703012169164eeaad54189885d6acdc4d484b"
+    },
+    "pipeline_encoders.tex": {
+      "source": "results/raw/pipeline_encoders.jsonl",
+      "source_sha256": "81bb3992356f14da738adb1b3be4d689a9bbcdd76085bceec15009df64d7cbf3"
+    },
     "pipeline_speedup.tex": {
       "source": "results/raw/pipeline_speedup.jsonl",
       "source_sha256": "916bf25f38351ac3d16f3d19a58f7b498ee151e4e10cbcd680d4fc2805c6532d"
     },
     "probe_confound.tex": {
-      "source": "results/raw/probe_confound.json",
-      "source_sha256": "baad146d52d7fe160fc8f1d859082120470842898087e3cbb854e414dc7d8e86"
+      "sources": {
+        "results/raw/probe_confound.json": "baad146d52d7fe160fc8f1d859082120470842898087e3cbb854e414dc7d8e86",
+        "results/raw/scifact_bench.jsonl": "eb0265a32dc32c8d87d8ad607156bf258a91cc1591f6aea208ed10ced23e6a75"
+      }
     },
     "scaling.tex": {
       "sources": {

@@ -16,7 +16,7 @@ else
 OMP_GUARD :=
 endif
 
-.PHONY: help setup test lint fmt smoke full scaling pipeline-speedup figures paper docker-sim docker-multinode dashboard freeze clean
+.PHONY: help setup test lint fmt smoke full scaling pipeline-speedup figures paper demo docker-sim docker-multinode dashboard freeze clean
 
 help:
 	@echo "Setup"
@@ -34,6 +34,7 @@ help:
 	@echo "  make docker-multinode  one rank per container over TCP (still one host)"
 	@echo "  make scaling        strong scaling, pure OpenMP / MPI / hybrid  [needs indexes/trec_covid/s1]"
 	@echo "  make pipeline-speedup  pipelined vs sequential schedule  [needs indexes/scifact/s4]"
+	@echo "  make demo           5-minute live demo: correctness, MPI pipeline, p=4 scaling"
 	@echo ""
 	@echo "Outputs"
 	@echo "  make figures        regenerate paper/figures/ from results/"
@@ -69,6 +70,9 @@ scaling:
 
 pipeline-speedup:
 	PY=$(PY) bash scripts/run_pipeline_speedup.sh indexes/scifact/s4 4 400 3
+
+demo:
+	PY=$(PY) bash scripts/demo.sh
 
 figures:
 	$(PY) paper/gen_assets.py

@@ -1,14 +1,13 @@
 """
 Top-k merge — Stage 3 of the task-parallel query pipeline.
 
-merge_topk:          sequential heap merge,   O(S·M log k)
-parallel_merge_topk: multi-threaded heap merge, O((S/T)·M log k + T log k)
-                     uses a ThreadPoolExecutor (OpenMP-style intra-node threads)
-                     so this stage itself is both algorithmically distinct from
-                     ANN search (Stage 2) *and* internally thread-parallel.
-merge_topk_batch:    vectorised merge of a whole micro-batch at once; the heap
-                     merges run once per query in the interpreter, which makes
-                     the coordinator a serial bottleneck once search is parallel.
+merge_topk:          sequential heap merge, O(S·M log k).
+parallel_merge_topk: two-level merge over a thread pool, O((S/T)·M log k + T log k).
+                     The heap loops hold the GIL, so the threads interleave rather
+                     than run simultaneously; the result is identical for every T.
+merge_topk_batch:    one vectorised sort per micro-batch. The heap merges run once
+                     per query in the interpreter, which makes rank 0 a serial
+                     bottleneck once search is parallel.
 """
 from __future__ import annotations
 
@@ -26,7 +25,10 @@ class CandidateList:
 
 
 def merge_topk(cands: list[CandidateList], k: int) -> CandidateList:
-    """Merge shard-local ranked lists into a global top-k (higher score = better)."""
+    """Merge shard-local ranked lists into a global top-k (higher score = better).
+
+    Ids below zero are FAISS padding for lists shorter than requested and are skipped.
+    """
     if k <= 0:
         raise ValueError("k must be > 0")
     heap: list[tuple[float, int]] = []
@@ -55,17 +57,11 @@ def parallel_merge_topk(
     k: int,
     n_threads: int = 1,
 ) -> CandidateList:
-    """
-    Two-level parallel top-k merge using n_threads worker threads.
+    """Two-level top-k merge: n_threads workers each reduce a disjoint chunk of the
+    shard lists to a local top-k, then one sequential merge combines them.
 
-    Phase 1: n_threads threads each merge a disjoint chunk of shard candidate
-             lists into a local top-k (thread-level intra-node parallelism).
-    Phase 2: a single sequential merge of the n_threads partial results.
-
-    Complexity: O((S/T)·M log k) parallel + O(T log k) sequential,
-    vs O(S·M log k) for sequential merge_topk.
-
-    Falls back to sequential when n_threads <= 1 or len(cands) <= n_threads.
+    Top-k selection is associative, so the result equals merge_topk for every
+    n_threads. Falls back to merge_topk when there is at most one list per thread.
     """
     if n_threads <= 1 or len(cands) <= n_threads:
         return merge_topk(cands, k)

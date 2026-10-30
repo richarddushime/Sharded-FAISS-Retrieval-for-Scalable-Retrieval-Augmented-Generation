@@ -94,7 +94,8 @@ class LiveSimulator:
         b = self._baseline
         n_active = max(1, len(state.active_shards))
         n_total = max(1, state.total_shards)
-        jitter = lambda spread: 1.0 + self._rng.uniform(-spread, spread)
+        def jitter(spread: float) -> float:
+            return 1.0 + self._rng.uniform(-spread, spread)
 
         # nprobe: more clusters probed -> better recall, near-linear extra search cost
         nprobe_ratio = state.nprobe / 16.0

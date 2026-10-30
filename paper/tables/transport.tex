@@ -12,11 +12,9 @@ Containers & Transport & Recall@10 & enc (ms) & fanout (ms) & p99 (ms) & QPS & o
 5 & TCP & 0.9975 & 97.37 & 0.16 & 503.53 & 10.3 & 419.3 \\
 \bottomrule
 \end{tabular}}
-\caption{MPI transport comparison, BEIR \emph{scifact}, $S=4$, 200 queries, single run
-per condition. Image, host, shard count and thread count are held fixed; the byte-transport
-layer is the intended variable. Fan-out is the only column attributable to the transport.
-Encode performs no MPI and differs because Docker allocates CPU per container cgroup, so
-the QPS column reflects CPU availability rather than communication; recall differs because
-the two topologies use independently built IVF indexes.}
+\caption{MPI transport comparison, \emph{scifact}, $S=4$, 200 queries, single run per
+condition with image, host, shard count and thread count fixed. Only fan-out is attributable
+to the transport; encode times include the model load and run on the CPU inside the Linux
+virtual machine.}
 \label{tab:transport}
 \end{table}

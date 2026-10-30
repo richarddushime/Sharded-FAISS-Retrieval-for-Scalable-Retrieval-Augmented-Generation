@@ -1,8 +1,0 @@
-{"ranks": 1, "aggregate_gb_s": 64.22788578748182, "per_rank_gb_s": 64.22788578748182}
-{"ranks": 2, "aggregate_gb_s": 73.11196564599592, "per_rank_gb_s": 36.55598282299796}
-{"ranks": 3, "aggregate_gb_s": 72.89610611339086, "per_rank_gb_s": 24.298702037796954}
-{"ranks": 4, "aggregate_gb_s": 73.32855073124676, "per_rank_gb_s": 18.33213768281169}
-{"ranks": 5, "aggregate_gb_s": 97.13463745788411, "per_rank_gb_s": 19.426927491576823}
-{"ranks": 6, "aggregate_gb_s": 108.90171039123696, "per_rank_gb_s": 18.15028506520616}
-{"ranks": 8, "aggregate_gb_s": 111.11959196021856, "per_rank_gb_s": 13.88994899502732}
-{"ranks": 10, "aggregate_gb_s": 90.25511414405507, "per_rank_gb_s": 9.025511414405507}

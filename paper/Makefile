@@ -1,5 +1,5 @@
-# Paper build. Figures are regenerated from measured results before typesetting,
-# so a committed PDF can never disagree with the numbers in results/.
+# Paper build. Figures and tables are regenerated from measured results before
+# typesetting, so the PDF cannot disagree with the numbers in results/.
 PAPER  = main
 PYTHON ?= python3
 

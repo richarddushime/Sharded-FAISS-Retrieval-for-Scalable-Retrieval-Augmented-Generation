@@ -2,13 +2,18 @@
 set -euo pipefail
 
 # WAN emulation helper for Linux using tc/netem.
+#
+# netem delays only packets leaving <iface>, so <delay> is applied once per crossing:
+# the round-trip time grows by <delay> if one direction crosses the interface and by
+# twice <delay> if both do (as on loopback).
+#
 # Example:
 #   sudo ./scripts/wan_emulation.sh apply eth0 50ms 1%
 #   sudo ./scripts/wan_emulation.sh clear eth0
 
 usage() {
   echo "Usage:"
-  echo "  $0 apply <iface> <rtt> [loss]"
+  echo "  $0 apply <iface> <delay> [loss]"
   echo "  $0 clear <iface>"
   echo ""
   echo "Examples:"
@@ -25,17 +30,14 @@ if [[ -z "${cmd}" || -z "${iface}" ]]; then
 fi
 
 if [[ "${cmd}" == "apply" ]]; then
-  rtt="${3:-}"
+  delay="${3:-}"
   loss="${4:-0%}"
-  if [[ -z "${rtt}" ]]; then
+  if [[ -z "${delay}" ]]; then
     usage
     exit 2
   fi
-  # netem delay models one-way; approximate RTT by splitting delay in half.
-  # This is a simple approximation for experiments.
-  half_delay="${rtt}"
-  echo "Applying netem on ${iface}: delay=${half_delay} loss=${loss}"
-  tc qdisc replace dev "${iface}" root netem delay "${half_delay}" loss "${loss}"
+  echo "Applying netem on ${iface}: delay=${delay} loss=${loss}"
+  tc qdisc replace dev "${iface}" root netem delay "${delay}" loss "${loss}"
 elif [[ "${cmd}" == "clear" ]]; then
   echo "Clearing netem on ${iface}"
   tc qdisc del dev "${iface}" root || true

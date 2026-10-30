@@ -1,9 +1,7 @@
 """Regenerate the paper's figures and tables from the measured results in results/.
 
-Every value plotted here is read from a tracked result file at run time — the
-figures cannot drift from the evidence, because there are no numbers in this
-file to drift. Previously these constants were transcribed by hand from the
-changelog, which made a stale figure indistinguishable from a fresh one.
+Every value is read from a tracked result file at run time, so the figures and
+tables cannot drift from the evidence: this file contains no measured numbers.
 
     python paper/gen_assets.py           # or: make figures
 
@@ -13,10 +11,17 @@ Outputs:
     paper/tables/*.tex                     \\input-able LaTeX tables
 
 Sources:
-    results/raw/scifact_bench.jsonl      — scripts/run_bench.py shard sweep
     results/raw/scaling_<kind>.jsonl     — scripts/run_scaling_sweep.sh strong scaling
+    results/raw/shard_sweep_repeated.jsonl — scripts/run_shard_sweep_repeated.sh
+    results/raw/scifact_bench.jsonl, probe_confound.json — confound table
+    results/raw/transport_comparison.json, docker/ — scripts/docker_mpi_sim.sh,
+                                           scripts/run_scaling_docker.sh
     results/raw/bandwidth_probe.jsonl    — scripts/probe_bandwidth.py
     results/raw/pipeline_speedup.jsonl   — scripts/run_pipeline_speedup.sh
+    results/raw/weak_scaling_<kind>.jsonl — scripts/run_weak_scaling.sh
+    results/raw/compute_probe.json       — scripts/probe_compute.py
+    results/raw/encoder_scaling.jsonl    — scripts/run_encoder_scaling.py
+    results/raw/pipeline_encoders.jsonl  — scripts/run_pipeline_encoders.sh
 """
 from __future__ import annotations
 
@@ -44,8 +49,6 @@ OUT_DIR = Path(__file__).parent / "figures"
 TABLE_DIR = Path(__file__).parent / "tables"
 OUT_DIR.mkdir(exist_ok=True)
 TABLE_DIR.mkdir(exist_ok=True)
-
-RECALL_TARGET = 0.92  # proposal acceptance criterion, paper/proposal.tex Table 1
 
 matplotlib.rcParams.update(
     {
@@ -83,18 +86,6 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def annotate(ax, bars, values, fmt: str, pad: float) -> None:
-    for bar, value in zip(bars, values, strict=True):
-        ax.text(
-            bar.get_x() + bar.get_width() / 2,
-            value + pad,
-            fmt.format(value),
-            ha="center",
-            fontsize=7.5,
-        )
-
-
-
 def load_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
@@ -127,8 +118,6 @@ def scaling_series(rows: list[dict]) -> tuple[float, list[dict]]:
             "lo": [t1 / max(r["wall_s"]) for r in pts],
             "hi": [t1 / min(r["wall_s"]) for r in pts],
             "t": [r["wall_median_s"] for r in pts],
-            "t_min": [min(r["wall_s"]) for r in pts],
-            "t_max": [max(r["wall_s"]) for r in pts],
         })
     return t1, series
 
@@ -143,7 +132,7 @@ def figure_speedup() -> Path:
     bw = load_jsonl(RESULTS / "bandwidth_probe.jsonl")
     bw1 = next(b for b in bw if b["ranks"] == 1)["aggregate_gb_s"]
 
-    fig, axes = plt.subplots(2, 3, figsize=(7.0, 4.6), sharex=True, sharey="row")
+    fig, axes = plt.subplots(2, 3, figsize=(7.0, 4.1), sharex=True, sharey="row")
     for col, (kind, title) in enumerate(SCALING_KINDS):
         rows = load_scaling(kind)
         t1, series = scaling_series(rows)
@@ -184,142 +173,138 @@ def figure_speedup() -> Path:
     return out
 
 
-def figure_time_to_solution() -> Path:
-    """Absolute wall time per pass T(p), which speedup hides.
+BYTES_PER_VECTOR = {"ivf_flat": 1536, "ivf_sq8": 384, "flat": 1536}  # d=384: float32, 8-bit
 
-    Each index's speedup is relative to its own T(1), so a compressed index with a
-    slow baseline can show the steepest curve and still never be the fastest
-    configuration. Exact Flat answers 480 queries per pass against 3,840 for the
-    IVF indexes, so it gets its own panel rather than a shared time axis.
+
+def roofline_points() -> list[dict]:
+    """Achieved scan rate of each index on 1 and 10 OpenMP threads.
+
+    IVF scans are counted at the mean cell size N*nprobe/L, so the rates are
+    estimates; useful work is 2d flops per scored vector for every index.
     """
-    from matplotlib.lines import Line2D
-    from matplotlib.ticker import FormatStrFormatter, NullFormatter
-
-    panels = ((("ivf_flat", "-", "IVF-Flat"), ("ivf_sq8", "--", "IVF-SQ8")),
-              (("flat", "-", "Flat (exact)"),))
-    # Fixed limits leave headroom for the legend and room below the fastest point
-    # for its value label; plain-decimal ticks read better than 10^x on a short range.
-    limits = (((0.1, 3.0), (0.1, 0.2, 0.5, 1, 2)), ((0.6, 2.5), (0.6, 0.8, 1, 1.5, 2)))
-    fig, axes = plt.subplots(2, 1, figsize=(3.45, 4.6), sharex=True)
-    for ax, kinds, (ylim, yticks) in zip(axes, panels, limits, strict=True):
-        for kind, ls, label in kinds:
-            _, series = scaling_series(load_scaling(kind))
-            for ser in series[:3]:
-                yerr = [[t - lo for t, lo in zip(ser["t"], ser["t_min"], strict=True)],
-                        [hi - t for t, hi in zip(ser["t"], ser["t_max"], strict=True)]]
-                ax.errorbar(ser["p"], ser["t"], yerr=yerr, color=ser["colour"],
-                            marker=ser["marker"], ms=3.5, lw=1.2, ls=ls, elinewidth=0.8,
-                            capsize=0, mfc=ser["colour"] if ls == "-" else "white")
-            best = min((r for r in load_scaling(kind)), key=lambda r: r["wall_median_s"])
-            # Right of the last point the label clears every curve; elsewhere below it.
-            at_edge = best["p"] == max(r["p"] for r in load_scaling(kind))
-            ax.annotate(f"{label.split(' (')[0]} best\n{best['wall_median_s']:.3f} s",
-                        (best["p"], best["wall_median_s"]), textcoords="offset points",
-                        xytext=(6, 0) if at_edge else (0, -16),
-                        ha="left" if at_edge else "center", va="center",
-                        fontsize=6.3, color="#52514e", linespacing=0.95)
-        ax.set_yscale("log")
-        ax.set_ylim(*ylim)
-        ax.set_yticks(yticks)
-        ax.yaxis.set_major_formatter(FormatStrFormatter("%g"))
-        ax.yaxis.set_minor_formatter(NullFormatter())
-        ax.axvline(P_CORES + 0.5, color=GREY, lw=0.7, ls="--")
-        ax.set_ylabel("$T(p)$ per pass (s)")
-    queries = {kind: load_scaling(kind)[0]["queries"] for kind, _ in SCALING_KINDS}
-    axes[0].set_title(f"(a) IVF indexes, {queries['ivf_flat']:,} queries per pass", fontsize=8.5)
-    axes[1].set_title(f"(b) Exact Flat, {queries['flat']} queries per pass", fontsize=8.5)
-    axes[1].set_xticks(range(1, 11))
-    axes[1].set_xlabel("Processing elements $p$ = ranks $\\times$ threads")
-
-    _, series = scaling_series(load_scaling("ivf_flat"))
-    handles = [Line2D([], [], color=s["colour"], marker=s["marker"], ms=3.5, lw=1.2,
-                      label=s["label"].split(" (")[0]) for s in series[:3]]
-    handles += [Line2D([], [], color="#52514e", ls=ls, lw=1.2, label=label)
-                for _, ls, label in panels[0]]
-    axes[0].legend(handles=handles, fontsize=6.3, frameon=False, ncol=2, loc="upper right")
-    fig.tight_layout()
-    out = OUT_DIR / "time_to_solution.pdf"
-    fig.savefig(out, bbox_inches="tight")
-    plt.close(fig)
-    return out
+    points = []
+    for kind, title in SCALING_KINDS:
+        for r in load_scaling(kind):
+            if r["ranks"] != 1 or r["threads"] not in (1, 10):
+                continue
+            vectors = r["n_docs"] if kind == "flat" else r["n_docs"] * r["nprobe"] / r["nlist"]
+            scan = r["phases_median_pass_s"]["scan"]
+            flops = r["queries"] * vectors * 2 * 384
+            points.append({"kind": kind, "title": title, "threads": r["threads"],
+                           "intensity": 2 * 384 / BYTES_PER_VECTOR[kind],
+                           "gflop_s": flops / scan / 1e9})
+    return points
 
 
 def figure_single_machine_limits() -> Path:
-    """(a) shared memory bandwidth vs processes; (b) where pure-MPI time goes."""
+    """One row of the single-host limits: (a) shared DRAM bandwidth, (b) where
+    pure-MPI time goes, (c) roofline of the three scans, (d) weak scaling."""
+    import numpy as np
+
     bw = load_jsonl(RESULTS / "bandwidth_probe.jsonl")
+    bw1 = next(b for b in bw if b["ranks"] == 1)["aggregate_gb_s"]
+    bw_max = max(b["aggregate_gb_s"] for b in bw)
+    ceil = {(r["kernel"], r["threads"]): r["gflop_s"]
+            for r in json.loads((RESULTS / "compute_probe.json").read_text())["rows"]}
     sq8 = sorted((r for r in load_scaling("ivf_sq8") if r["threads"] == 1), key=lambda r: r["ranks"])
 
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(3.45, 4.4))
+    fig, (ax_bw, ax_mpi, ax_roof, ax_weak) = plt.subplots(1, 4, figsize=(7.1, 2.3))
+    small = {"fontsize": 6}
+
     ranks = [b["ranks"] for b in bw]
-    ax1.plot(ranks, [b["aggregate_gb_s"] for b in bw], color=BLUE, marker="o", ms=4, lw=1.4)
+    ax_bw.plot(ranks, [b["aggregate_gb_s"] for b in bw], color=BLUE, marker="o", ms=3.5, lw=1.3)
     for b in bw:
         if b["ranks"] in (1, 4, 8):
-            ax1.annotate(f"{b['aggregate_gb_s']:.0f}", (b["ranks"], b["aggregate_gb_s"]),
-                         textcoords="offset points", xytext=(0, 6), ha="center", fontsize=7)
-    ax1.axvline(P_CORES + 0.5, color=GREY, lw=0.7, ls="--")
-    ax1.set_ylim(0, 130)
-    ax1.set_xticks(ranks)
-    ax1.set_xlabel("Processes streaming disjoint arrays")
-    ax1.set_ylabel("Aggregate read GB/s")
-    ax1.set_title("(a) DRAM bandwidth shared by all processes", fontsize=8.5)
+            ax_bw.annotate(f"{b['aggregate_gb_s']:.0f}", (b["ranks"], b["aggregate_gb_s"]),
+                           textcoords="offset points", xytext=(0, 5), ha="center", **small)
+    ax_bw.axvline(P_CORES + 0.5, color=GREY, lw=0.7, ls="--")
+    ax_bw.set_ylim(0, 130)
+    ax_bw.set_xticks([1, 2, 4, 6, 8, 10])
+    ax_bw.set_xlabel("Processes")
+    ax_bw.set_ylabel("Aggregate read GB/s")
+    ax_bw.set_title("(a) Shared DRAM bandwidth")
 
     labels = [str(r["ranks"]) for r in sq8]
     comp = [r["phases_median_pass_s"]["coarse"] + r["phases_median_pass_s"]["scan"] for r in sq8]
     wait = [sum(r["phases_median_pass_s"][k] for k in ("bcast", "allgather", "gather")) for r in sq8]
     merge = [r["phases_median_pass_s"]["merge"] for r in sq8]
-    kw = {"width": 0.62, "edgecolor": "white", "linewidth": 1.0}
-    ax2.bar(labels, comp, color=BLUE, label="compute (coarse + scan)", **kw)
-    ax2.bar(labels, wait, bottom=comp, color=ORANGE, label="MPI collectives incl. waiting", **kw)
-    ax2.bar(labels, merge, bottom=[c + w for c, w in zip(comp, wait, strict=True)], color=AQUA,
-            label="merge on rank 0", **kw)
-    ax2.set_xlabel("MPI ranks (1 thread each)")
-    ax2.set_ylabel("Rank-0 time per pass (s)")
-    ax2.set_title("(b) Pure MPI, IVF-SQ8: where the time goes", fontsize=8.5)
-    ax2.legend(fontsize=6.8, frameon=False)
-    fig.tight_layout()
+    kw = {"width": 0.66, "edgecolor": "white", "linewidth": 0.8}
+    ax_mpi.bar(labels, comp, color=BLUE, label="compute", **kw)
+    ax_mpi.bar(labels, wait, bottom=comp, color=ORANGE, label="MPI + wait", **kw)
+    ax_mpi.bar(labels, merge, bottom=[c + w for c, w in zip(comp, wait, strict=True)], color=AQUA,
+               label="merge", **kw)
+    ax_mpi.set_xlabel("MPI ranks (1 thread each)")
+    ax_mpi.set_ylabel("Rank-0 time per pass (s)")
+    ax_mpi.set_title("(b) Pure MPI, IVF-SQ8")
+    ax_mpi.legend(frameon=False, loc="upper right", **small)
+
+    x = np.logspace(-1, 1, 200)
+    roofs = ((bw1, ceil["float32", 1], "-"), (bw_max, ceil["float32", 10], "--"))
+    for gbs, peak, ls in roofs:
+        ax_roof.plot(x, np.minimum(gbs * x, peak), color="#52514e", lw=1.0, ls=ls)
+        ax_roof.text(9.5, peak * 1.12, f"float {peak:.0f}", color="#52514e", ha="right", **small)
+    for threads in (1, 10):
+        peak = ceil["sq8", threads]
+        ax_roof.axhline(peak, xmin=0.5, color=ORANGE, lw=0.9, ls=":")
+        ax_roof.text(9.5, peak * 1.12, f"SQ8 {peak:.1f}", color=ORANGE, ha="right", **small)
+    styles = {"ivf_flat": (BLUE, "o"), "ivf_sq8": (ORANGE, "s"), "flat": (AQUA, "^")}
+    # Flat and IVF-Flat share an intensity; offset them horizontally so both stay visible.
+    nudge = {"ivf_flat": 0.92, "ivf_sq8": 1.0, "flat": 1.08}
+    for pt in roofline_points():
+        colour, marker = styles[pt["kind"]]
+        filled = pt["threads"] == 10
+        ax_roof.plot(pt["intensity"] * nudge[pt["kind"]], pt["gflop_s"], marker=marker, ms=4,
+                     color=colour, mfc=colour if filled else "white", ls="none",
+                     label=pt["title"] if not filled else None)
+    ax_roof.set_xscale("log")
+    ax_roof.set_yscale("log")
+    ax_roof.set_xlim(0.1, 10)
+    ax_roof.set_ylim(1, 600)
+    ax_roof.set_xlabel("Arithmetic intensity (flop/B)")
+    ax_roof.set_ylabel("GFLOP/s")
+    ax_roof.set_title("(c) Roofline of the scan")
+    ax_roof.legend(frameon=False, loc="upper left", handletextpad=0.2, **small)
+
+    models = (("OpenMP", lambda r: r["ranks"] == 1, BLUE, "o"),
+              ("MPI", lambda r: r["threads"] == 1, ORANGE, "s"),
+              ("Hybrid", lambda r: r["ranks"] == 2 or r["p"] == 1, AQUA, "^"))
+    for kind, ls, name in (("ivf_sq8", "-", "IVF-SQ8"), ("ivf_flat", "--", "IVF-Flat")):
+        rows = load_jsonl(RESULTS / f"weak_scaling_{kind}.jsonl")
+        t1 = next(r for r in rows if r["p"] == 1)["wall_median_s"]
+        for label, keep, colour, marker in models:
+            pts = sorted((r for r in rows if keep(r)), key=lambda r: r["p"])
+            ax_weak.plot([r["p"] for r in pts], [t1 / r["wall_median_s"] for r in pts],
+                         color=colour, marker=marker, ms=3, lw=1.1, ls=ls,
+                         mfc=colour if ls == "-" else "white",
+                         label=label if kind == "ivf_sq8" else None)
+        top = max(t1 / r["wall_median_s"] for r in rows if r["p"] == 10)
+        ax_weak.text(10.3, top, name, va="center", **small)
+    ax_weak.axvline(P_CORES + 0.5, color=GREY, lw=0.7, ls="--")
+    ax_weak.axhline(1.0, color=GREY, ls=":", lw=1.0)
+    ax_weak.set_ylim(0, 1.08)
+    ax_weak.set_xlim(0.5, 12.6)
+    ax_weak.set_xticks([1, 2, 4, 6, 8, 10])
+    ax_weak.set_xlabel("Processing elements $p$")
+    ax_weak.set_ylabel("Weak efficiency $T(1)/T(p)$")
+    ax_weak.set_title("(d) Weak scaling")
+    ax_weak.legend(loc="upper right", facecolor="white", edgecolor="none", framealpha=1, **small)
+
+    for ax in (ax_bw, ax_mpi, ax_roof, ax_weak):
+        ax.title.set_fontsize(7.5)
+        ax.xaxis.label.set_fontsize(7)
+        ax.yaxis.label.set_fontsize(7)
+        ax.tick_params(labelsize=6.5)
+    fig.tight_layout(w_pad=0.6)
+    # The on-screen slope of a roof depends on the final axes size, so the labels are
+    # rotated only after layout; the two roofs are close, so one label sits above its
+    # line and the other below.
+    for (gbs, _, _), above in zip(roofs, (False, True), strict=True):
+        (x0, y0), (x1, y1) = ax_roof.transData.transform([(0.12, gbs * 0.12), (0.3, gbs * 0.3)])
+        ax_roof.text(0.16 if above else 0.2, gbs * (0.16 * 1.25 if above else 0.2 * 0.42),
+                     f"{gbs:.0f} GB/s", color="#52514e",
+                     rotation=np.degrees(np.arctan2(y1 - y0, x1 - x0)), rotation_mode="anchor",
+                     **small)
     out = OUT_DIR / "single_machine_limits.pdf"
-    fig.savefig(out, bbox_inches="tight")
-    plt.close(fig)
-    return out
-
-
-def figure_shard_scaling() -> Path:
-    """Fig. 1 — recall and throughput against shard count on BEIR scifact."""
-    rows = load_sweep(RESULTS / "scifact_bench.jsonl")
-    shards = [str(r["shards"]) for r in rows]
-    recall = [r["mean_recall_at_k"] for r in rows]
-    qps = [r["qps"] for r in rows]
-    n_queries = rows[0]["queries"]
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(6.9, 2.5))
-
-    bars = ax1.bar(shards, recall, color=BLUE, width=0.55)
-    # Zoom the recall axis: all values sit near 1.0, so a 0-1 axis would render
-    # four visually identical bars and hide the trend the figure exists to show.
-    ax1.set_ylim(min(min(recall), RECALL_TARGET) - 0.03, 1.02)
-    ax1.set_xlabel("Shards $S$")
-    ax1.set_ylabel("Recall@10")
-    ax1.set_title("(a) Recall vs. shard count", fontsize=9)
-    ax1.axhline(RECALL_TARGET, color="#898781", linestyle="--", linewidth=0.8)
-    ax1.text(
-        len(shards) - 0.85, RECALL_TARGET + 0.001,
-        f"target $\\geq${RECALL_TARGET:.2f}",
-        fontsize=7, color="#52514e", va="bottom", ha="right",
-    )
-    annotate(ax1, bars, recall, "{:.3f}", 0.003)
-
-    bars = ax2.bar(shards, qps, color=ORANGE, width=0.55)
-    ax2.set_xlabel("Shards $S$")
-    ax2.set_ylabel("QPS")
-    ax2.set_title("(b) Throughput vs. shard count", fontsize=9)
-    annotate(ax2, bars, qps, "{:,.0f}", max(qps) * 0.015)
-
-    fig.suptitle(
-        f"BEIR scifact, standalone pipeline, {n_queries} queries",
-        fontsize=8.5, y=1.03, style="italic",
-    )
-    fig.tight_layout()
-    out = OUT_DIR / "scifact_scaling.pdf"
     fig.savefig(out, bbox_inches="tight")
     plt.close(fig)
     return out
@@ -338,49 +323,6 @@ def _median(rows: list[dict], key: str) -> float:
     return statistics.median(r[key] for r in rows)
 
 
-def figure_corpus_scale() -> Path:
-    """Retrieval-only throughput and search time against shard count, both corpora.
-
-    Medians over repetitions with min-max bars; panel (a) is normalised to each
-    corpus's own S=1 median so the two directions are comparable.
-    """
-    sweep = load_repeated_sweep()
-    series = [("scifact ($N$=5,183)", "scifact", BLUE, "o"),
-              ("trec-covid ($N$=171,332)", "trec_covid", ORANGE, "s")]
-
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(6.9, 2.6))
-    for label, corpus, colour, mark in series:
-        by_s = sweep[corpus]
-        shards = sorted(by_s)
-        base = _median(by_s[1], "qps")
-        rel = [_median(by_s[s_], "qps") / base for s_ in shards]
-        lo = [min(r["qps"] for r in by_s[s_]) / base for s_ in shards]
-        hi = [max(r["qps"] for r in by_s[s_]) / base for s_ in shards]
-        ax1.errorbar(shards, rel, yerr=[[m - a for m, a in zip(rel, lo, strict=True)],
-                                        [b - m for m, b in zip(rel, hi, strict=True)]],
-                     color=colour, marker=mark, ms=4.5, lw=1.4, capsize=0, elinewidth=0.8,
-                     label=label)
-        srch = [_median(by_s[s_], "search_ms_avg") for s_ in shards]
-        ax2.plot(shards, srch, color=colour, marker=mark, ms=4.5, lw=1.4, label=label)
-    ax1.axhline(1.0, color=GREY, linestyle="--", linewidth=0.8)
-    ax1.set_xticks([1, 2, 4])
-    ax1.set_ylim(0, 1.25)
-    ax1.set_xlabel("Shards $S$")
-    ax1.set_ylabel("QPS relative to $S{=}1$")
-    ax1.set_title("(a) Retrieval-only throughput", fontsize=9)
-    ax1.legend(fontsize=7, frameon=False, loc="lower left")
-    ax2.set_ylim(0, None)
-    ax2.set_xticks([1, 2, 4])
-    ax2.set_xlabel("Shards $S$")
-    ax2.set_ylabel("search per query, all shards (ms)")
-    ax2.set_title("(b) Search time, shards searched in turn", fontsize=9)
-    fig.tight_layout()
-    out = OUT_DIR / "corpus_scale.pdf"
-    fig.savefig(out, bbox_inches="tight")
-    plt.close(fig)
-    return out
-
-
 def write_manifest() -> Path:
     """Record which measurements went into which figure.
 
@@ -395,35 +337,28 @@ def write_manifest() -> Path:
     def srcs(*names: str) -> dict:
         return {"sources": {f"results/raw/{n}": _sha256(RESULTS / n) for n in names}}
 
-    sweep = load_sweep(RESULTS / "scifact_bench.jsonl")
     scaling_files = [f"scaling_{kind}.jsonl" for kind, _ in SCALING_KINDS]
-    speedups, walls = {}, {}
+    speedups = {}
     for kind, _ in SCALING_KINDS:
         _, series = scaling_series(load_scaling(kind))
         speedups[kind] = {ser["label"]: [round(v, 4) for v in ser["speedup"]] for ser in series}
-        walls[kind] = {ser["label"]: [round(v, 4) for v in ser["t"]] for ser in series[:3]}
 
     manifest = {
         "generated_by": "paper/gen_assets.py",
         "figures": {
-            "scifact_scaling.pdf": {
-                **src("scifact_bench.jsonl"),
-                "recall_target": RECALL_TARGET,
-                "plotted": [
-                    {"shards": r["shards"],
-                     "recall_at_10": round(r["mean_recall_at_k"], 6),
-                     "qps": round(r["qps"], 4)}
-                    for r in sweep
-                ],
-            },
-            "corpus_scale.pdf": src("shard_sweep_repeated.jsonl"),
             "speedup_curves.pdf": {**srcs(*scaling_files, "bandwidth_probe.jsonl"),
                                    "plotted_speedup": speedups},
-            "time_to_solution.pdf": {**srcs(*scaling_files), "plotted_wall_median_s": walls},
-            "single_machine_limits.pdf": srcs("bandwidth_probe.jsonl", "scaling_ivf_sq8.jsonl"),
+            "single_machine_limits.pdf": {
+                **srcs(*scaling_files, "bandwidth_probe.jsonl", "compute_probe.json",
+                       "weak_scaling_ivf_flat.jsonl", "weak_scaling_ivf_sq8.jsonl"),
+                "plotted_gflop_s": [{k: (round(v, 3) if isinstance(v, float) else v)
+                                     for k, v in pt.items()} for pt in roofline_points()],
+            },
         },
         "tables": {
-            "probe_confound.tex": src("probe_confound.json"),
+            "encoder_scaling.tex": src("encoder_scaling.jsonl"),
+            "pipeline_encoders.tex": src("pipeline_encoders.jsonl"),
+            "probe_confound.tex": srcs("probe_confound.json", "scifact_bench.jsonl"),
             "transport.tex": src("transport_comparison.json"),
             "corpus_scale.tex": src("shard_sweep_repeated.jsonl"),
             "scaling.tex": srcs(*scaling_files),
@@ -436,14 +371,13 @@ def write_manifest() -> Path:
     return out
 
 
-# LaTeX needs 1{,}589.1 rather than 1,589.1 for correct digit-group spacing
-# in math mode; do the substitution once here rather than in every f-string.
 def _words(n: int) -> str:
     """Small counts are spelled out in captions, as in the running text."""
     return {2: "two", 3: "three", 4: "four", 5: "five"}.get(n, str(n))
 
 
 def _tex_num(value: float, decimals: int = 1) -> str:
+    """Thousands separator as {,}, which LaTeX spaces correctly in math mode."""
     return f"{value:,.{decimals}f}".replace(",", "{,}")
 
 
@@ -491,12 +425,9 @@ $S$ & Docs/shard & Effective \\texttt{{nlist}} & \\% lists probed & Candidates $
 {chr(10).join(lines)}
 \\bottomrule
 \\end{{tabular}}}}
-\\caption{{Two confounds in the \\emph{{scifact}} shard-count sweep of Table~\\ref{{tab:corpusscale}}.
-\\texttt{{nprobe}} is fixed at {cfg['nprobe']} while the effective \\texttt{{nlist}}
-falls with shard size, so each shard probes a larger fraction of its own data as $S$
-grows; and each shard returns $M={cfg['local_top_m']}$ candidates regardless of $S$, so
-the pool the merge selects from grows linearly in $S$. Both increase monotonically with
-$S$, in the same direction as recall, and neither is a property of sharding.}}
+\\caption{{Two confounds in the \\emph{{scifact}} shard-count sweep (Table~\\ref{{tab:corpusscale}}):
+at \\texttt{{nprobe}}={cfg['nprobe']}, the fraction of each shard's lists probed and the merged
+candidate pool $S\\cdot M$ both grow with $S$, in the same direction as recall.}}
 \\label{{tab:confound}}
 \\end{{table}}
 """
@@ -526,12 +457,10 @@ Containers & Transport & Recall@10 & enc (ms) & fanout (ms) & p99 (ms) & QPS & o
 {chr(10).join(lines)}
 \\bottomrule
 \\end{{tabular}}}}
-\\caption{{MPI transport comparison, BEIR \\emph{{scifact}}, $S=4$, {q} queries, single run
-per condition. Image, host, shard count and thread count are held fixed; the byte-transport
-layer is the intended variable. Fan-out is the only column attributable to the transport.
-Encode performs no MPI and differs because Docker allocates CPU per container cgroup, so
-the QPS column reflects CPU availability rather than communication; recall differs because
-the two topologies use independently built IVF indexes.}}
+\\caption{{MPI transport comparison, \\emph{{scifact}}, $S=4$, {q} queries, single run per
+condition with image, host, shard count and thread count fixed. Only fan-out is attributable
+to the transport; encode times include the model load and run on the CPU inside the Linux
+virtual machine.}}
 \\label{{tab:transport}}
 \\end{{table}}
 """
@@ -570,10 +499,10 @@ Corpus & $S$ & Recall@10 & search (ms) & p99 (ms) & QPS & QPS range \\\\
 \\bottomrule
 \\end{{tabular}}}}
 \\caption{{Shard sweep of the serving path at two corpus scales: median of {_words(n_reps)} runs with
-alternating shard order, {n_q} queries each, encoder warmed up, BM25 off. QPS is
-retrieval-only (search and merge). \\emph{{search}} is the time per query summed over all
-shards, which this driver searches in turn on one thread. Recall varies with $S$ under the
-confound of Section~\\ref{{sec:confound}} and is not evidence of a sharding effect.}}
+alternating shard order, {n_q} queries each, encoder warmed up, BM25 off. QPS is retrieval-only
+(search and merge); \\emph{{search}} is the time per query summed over the shards, searched in
+turn on one thread. Recall varies with $S$ under the confound of
+Section~\\ref{{sec:confound}}.}}
 \\label{{tab:corpusscale}}
 \\end{{table}}
 """
@@ -613,13 +542,11 @@ Index & $T(1)$ (s) & Model & $p{{=}}2$ & 4 & 6 & 8 & 10 & $T(10)$ (s) & $e(10)$ 
 {chr(10).join(lines)}
 \\bottomrule
 \\end{{tabular}}}}
-\\caption{{Strong-scaling speedup $T(1)/T(p)$ of the retrieval kernel on \\emph{{trec-covid}}
-($N=171{{,}}332$), median of five timed passes after one warm-up pass;
-{_tex_num(q['ivf_flat'], 0)} queries for the IVF indexes and {q['flat']} for exact search.
-$T(1)$ and $T(10)$ are absolute times per pass, so speedups compare only within an index.
-Hybrid is 2 ranks $\\times$ $p/2$ threads. $e(10)$ is the Karp--Flatt serial
-fraction at $p=10$. Scores are identical to the sequential run for every $p$; document
-identifiers differ only among duplicate documents tied at the top-$k$ boundary.}}
+\\caption{{Strong-scaling speedup $T(1)/T(p)$ of the retrieval kernel on \\emph{{trec-covid}},
+median of five timed passes after one warm-up pass; {_tex_num(q['ivf_flat'], 0)} queries for
+the IVF indexes and {q['flat']} for exact search. $T(1)$ and $T(10)$ are absolute times per pass;
+hybrid is 2 ranks $\\times$ $p/2$ threads; $e(10)$ is the Karp--Flatt serial fraction at
+$p=10$.}}
 \\label{{tab:scaling}}
 \\end{{table}}
 """
@@ -660,17 +587,103 @@ Mode & $T_\\mathrm{{seq}}$ (s) & $T_\\mathrm{{pipe}}$ (s) & measured & bound & s
 {chr(10).join(lines)}
 \\bottomrule
 \\end{{tabular}}}}
-\\caption{{Pipeline (task-parallel) speedup, BEIR \\emph{{scifact}}, $S={r0['shards']}$,
-{int(r0['queries'])} queries, median of {_words(reps)} runs per cell, encoder warmed up before timing.
-\\emph{{Measured}} is $T_\\mathrm{{seq}}/T_\\mathrm{{pipe}}$ for the same stage code run
-sequentially and pipelined; \\emph{{bound}} is $\\sum_i t_i/\\max_i t_i$ from the sequential
-stage times; \\emph{{stage-sum/wall}} is the overlap-based estimate
-$\\sum_i T_{{\\mathrm{{stage}},i}}/T_\\mathrm{{wall}}$ from the pipelined run, which counts the
-slow-down of stages under contention as overlap and therefore overstates the gain.}}
+\\caption{{Pipeline (task-parallel) speedup, \\emph{{scifact}}, $S={r0['shards']}$,
+{int(r0['queries'])} queries, median of {_words(reps)} runs, encoder warmed up.
+\\emph{{Measured}} is $T_\\mathrm{{seq}}/T_\\mathrm{{pipe}}$ for the same stage code;
+\\emph{{bound}} is $\\sum_i t_i/\\max_i t_i$ from the sequential stage times;
+\\emph{{stage-sum/wall}} is the overlap estimate $\\sum_i T_{{\\mathrm{{stage}},i}}/T_\\mathrm{{wall}}$,
+which overstates the gain (Section~\\ref{{sec:correctness}}).}}
 \\label{{tab:pipespeedup}}
 \\end{{table}}
 """
     return _write_table("pipeline_speedup.tex", body)
+
+
+def table_pipeline_encoders() -> Path:
+    """End-to-end throughput with encoder replicas inside the MPI pipeline.
+
+    Speedup is against the sequential schedule with the same yield setting, so the
+    yield effect and the replica effect are reported separately.
+    """
+    import statistics as st
+    from collections import defaultdict
+
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in load_jsonl(RESULTS / "pipeline_encoders.jsonl"):
+        key = (r["mpi_yield_when_idle"], r["schedule"], r["encoder_ranks"], r["gpu_share"],
+               r["encode_queue_depth"])
+        groups[key].append(r)
+    seq = {k[0]: st.median(r["qps"] for r in v) for k, v in groups.items() if k[1] == "sequential"}
+    lines = []
+    for key in sorted(groups, key=lambda k: (k[0], k[1] == "pipelined", k[2], -k[4], k[3])):
+        yld, schedule, enc, share, depth = key
+        v = groups[key]
+        qps = [r["qps"] for r in v]
+        encoder = "GPU" if enc == 0 else f"GPU + {enc} CPU ({100 * share:.0f}\\%)"
+        lines.append(
+            f"{schedule.capitalize()} & {encoder} & {'yes' if yld == '1' else 'no'} & "
+            f"{depth if schedule == 'pipelined' else '--'} & "
+            f"{st.median(qps):.0f} ({min(qps):.0f}--{max(qps):.0f}) & "
+            f"{st.median(qps) / seq[yld]:.2f}$\\times$ & "
+            f"{st.median(r['p99_ms'] for r in v):.1f} \\\\"
+        )
+    r0 = next(iter(groups.values()))[0]
+    reps = min(len(v) for v in groups.values())
+    body = f"""\\begin{{table}}[t]
+\\centering
+\\footnotesize
+\\setlength{{\\tabcolsep}}{{3pt}}
+\\resizebox{{\\columnwidth}}{{!}}{{%
+\\begin{{tabular}}{{llccccc}}
+\\toprule
+Schedule & Encoder & yield & queue & QPS (min--max) & vs.\\ seq. & p99 (ms) \\\\
+\\midrule
+{chr(10).join(lines)}
+\\bottomrule
+\\end{{tabular}}}}
+\\caption{{Encoder replicas inside the MPI serving pipeline: \\emph{{scifact}}, $S={r0['shards']}$
+shard ranks, {r0['queries']} queries, median of {_words(reps)} runs separated by 20\\,s cool-down
+periods in alternating order, because the passively cooled machine slows under sustained load.
+\\emph{{GPU + $E$ CPU (f)}}: the GPU encodes the fraction $f$ of the micro-batches and $E$ CPU
+ranks the rest; \\emph{{yield}}: Open MPI's \\texttt{{mpi\\_yield\\_when\\_idle}};
+\\emph{{queue}}: encode-queue depth. Speedup is against the sequential schedule with the same
+yield setting.}}
+\\label{{tab:pipeenc}}
+\\end{{table}}
+"""
+    return _write_table("pipeline_encoders.tex", body)
+
+
+def table_encoder_scaling() -> Path:
+    """Aggregate encoder rate of data-parallel replicas against the single GPU."""
+    rows = load_jsonl(RESULTS / "encoder_scaling.jsonl")
+    gpu = next(r for r in rows if r["device"] == "mps")["ms_per_query"]
+    names = {"mps": "GPU (MPS)", "cpu": "CPU replicas"}
+    lines = []
+    for r in rows:
+        name = names.get(r["device"], f"GPU + {r['ranks'] - 1} CPU")
+        share = f"{100 * r['gpu_share']:.0f}\\%" if r.get("gpu_share") else "--"
+        lines.append(f"{name} & {r['ranks']} & {share} & {r['ms_per_query']:.2f} & "
+                     f"{gpu / r['ms_per_query']:.2f}$\\times$ \\\\")
+    r0 = rows[0]
+    body = f"""\\begin{{table}}[t]
+\\centering
+\\footnotesize
+\\begin{{tabular}}{{lcccc}}
+\\toprule
+Encoder replicas & ranks & GPU share & ms/query & vs.\\ GPU \\\\
+\\midrule
+{chr(10).join(lines)}
+\\bottomrule
+\\end{{tabular}}
+\\caption{{Data-parallel query encoding over MPI ranks: {r0['queries']} \\emph{{scifact}}
+passages split statically over the ranks, batch {r0['batch']}, one torch thread per CPU
+rank, median of {len(r0['wall_s'])} timed passes between barriers. \\emph{{GPU share}} is the
+fraction encoded by rank~0 on the GPU, the rest is split evenly over the CPU ranks.}}
+\\label{{tab:encoder}}
+\\end{{table}}
+"""
+    return _write_table("encoder_scaling.tex", body)
 
 
 
@@ -715,10 +728,11 @@ $r\\times t$ & $T$ (s) & $S$ & comm. & $T$ (s) & $S$ & comm. \\\\
 {chr(10).join(lines)}
 \\bottomrule
 \\end{{tabular}}}}
-\\caption{{Container-per-rank simulation of the IVF-Flat kernel, {_tex_num(q, 0)} queries, inside the Docker
-Linux virtual machine: median over {_words(launches)} launches, each the median of five timed passes. \\emph{{comm.}} is rank~0's share of a
-pass spent in the collectives, including waiting. All containers share one host, so the
-comparison isolates TCP messaging between isolated ranks, not per-node memory bandwidth.}}
+\\caption{{Container-per-rank simulation of the IVF-Flat kernel ({_tex_num(q, 0)} queries) in the
+Docker Linux virtual machine: median of {_words(launches)} launches, each the median of five
+passes. \\emph{{comm.}} is rank~0's share of a pass inside the collectives, including waiting.
+All containers share one host, so the comparison isolates TCP messaging, not per-node memory
+bandwidth.}}
 \\label{{tab:docker}}
 \\end{{table}}
 """
@@ -726,8 +740,8 @@ comparison isolates TCP messaging between isolated ranks, not per-node memory ba
 
 
 def main() -> None:
-    for path in (figure_shard_scaling(), figure_corpus_scale(),
-                 figure_speedup(), figure_time_to_solution(), figure_single_machine_limits(),
+    for path in (figure_speedup(), figure_single_machine_limits(),
+                 table_encoder_scaling(), table_pipeline_encoders(),
                  table_probe_confound(), table_transport(),
                  table_corpus_scale(), table_scaling(), table_pipeline_speedup(),
                  table_docker_scaling(),

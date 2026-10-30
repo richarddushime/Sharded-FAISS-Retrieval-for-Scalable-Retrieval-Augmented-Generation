@@ -1,11 +1,9 @@
 """Shared fixtures.
 
-Every test here is offline and model-free: embeddings are replaced by seeded
-random unit vectors. Pulling a real sentence-transformer would make the suite
-depend on network access and a multi-hundred-MB download, which is exactly the
-kind of thing that makes an artifact fail to reproduce on someone else's
-machine. Behaviour that genuinely needs the encoder is exercised by the
-experiment tier (experiments/, scripts/reproduce_all.sh) instead.
+Every test here is offline and model-free: embeddings are seeded random unit
+vectors, so the suite needs neither network access nor a model download. Behaviour
+that needs the real encoder is exercised by the experiment tier (experiments/,
+scripts/reproduce_all.sh).
 """
 from __future__ import annotations
 

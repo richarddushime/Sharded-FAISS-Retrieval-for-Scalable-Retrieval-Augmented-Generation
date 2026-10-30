@@ -1,3 +1,8 @@
+"""Write a small synthetic corpus ({"id", "text"} JSONL of random keyword strings) for
+quick runs without downloading a BEIR corpus.
+
+    python scripts/make_toy_dataset.py --out data/toy.jsonl --n 2000
+"""
 from __future__ import annotations
 
 import argparse

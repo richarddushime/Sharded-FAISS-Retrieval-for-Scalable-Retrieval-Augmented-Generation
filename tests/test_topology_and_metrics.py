@@ -1,7 +1,7 @@
 """MPI rank roles and the pipeline-overlap accounting.
 
-The overlap numbers are the paper's evidence for task parallelism, so the
-arithmetic that produces them is pinned here rather than trusted.
+The overlap figures are printed beside the measured speedup, so the arithmetic
+that produces them is pinned here.
 """
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from sharded_faiss.distributed.mpi_topology import MpiTopology
 from sharded_faiss.observability.metrics import PipelineStats, StageTimes, Timer
 
 
-# ── topology ──────────────────────────────────────────────────────────────
 def test_rank_zero_is_the_coordinator_and_not_a_shard() -> None:
     t = MpiTopology(world_size=5, world_rank=0, shard_count=4)
     assert t.is_coordinator and not t.is_shard_rank and t.shard_id is None
@@ -40,7 +39,6 @@ def test_validate_rejects_a_mismatched_launch(world_size) -> None:
         MpiTopology(world_size=world_size, world_rank=0, shard_count=4).validate()
 
 
-# ── metrics ───────────────────────────────────────────────────────────────
 def test_stage_times_add_componentwise() -> None:
     a = StageTimes(encode_s=1.0, search_s=2.0, merge_s=0.5)
     b = StageTimes(encode_s=0.5, search_s=1.0, rerank_s=0.25)
@@ -92,9 +90,8 @@ def test_timer_measures_elapsed_time() -> None:
 
 
 def test_report_exposes_every_stage_that_enters_sequential_sum() -> None:
-    """Regression: fanout_s and gather_s counted toward sequential_sum_s but were
-    absent from report(), so a printed breakdown could not be reconciled with the
-    overlap arithmetic derived from it."""
+    """Every stage that enters sequential_sum_s must appear in report(), or a printed
+    breakdown cannot be reconciled with the overlap arithmetic derived from it."""
     stats = PipelineStats()
     stats.add(StageTimes(encode_s=0.01, fanout_s=0.002, search_s=0.02,
                          gather_s=0.003, merge_s=0.001, rerank_s=0.004))

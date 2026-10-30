@@ -1,3 +1,7 @@
+"""Run a driver script with flags taken from a YAML mapping (key: v becomes --key v).
+
+    python scripts/run_config.py --config configs/baseline_single.yaml --script scripts/run_bench_single.py
+"""
 from __future__ import annotations
 
 import argparse

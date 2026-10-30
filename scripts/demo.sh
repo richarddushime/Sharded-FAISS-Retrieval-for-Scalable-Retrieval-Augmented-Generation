@@ -29,7 +29,7 @@ OMP_NUM_THREADS=1 mpirun --bind-to none -np 5 "$PY" scripts/run_bench_mpi.py \
   --index-root indexes/scifact/s4 --shards 4 --queries 200 --schedule pipelined 2>&1 \
   | grep -E "results"
 # The driver's "pipeline report" line is omitted: its speedup is the stage-sum/wall
-# estimate that the paper shows overstates the gain (Table V reports the measured one).
+# estimate, which overstates the gain; the paper measures sequential against pipelined.
 
 step "3/3  Strong scaling, IVF-Flat on trec-covid (N=171,332): same work, p=4 three ways"
 out="$(mktemp -t demo_scaling)"

@@ -70,7 +70,6 @@ def test_dependencies_refer_to_existing_experiments(path: Path) -> None:
 
 @pytest.mark.parametrize("path", SPECS, ids=lambda p: p.stem)
 def test_every_referenced_script_exists(path: Path) -> None:
-    """The check that actually earns this file its place."""
     for command in _commands(_load(path)):
         for referenced in REFERENCED_PATH.findall(command):
             assert (REPO_ROOT / referenced).exists(), (

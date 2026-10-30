@@ -1,0 +1,28 @@
+{
+  "rows": [
+    {
+      "kernel": "float32",
+      "threads": 1,
+      "gflop_s": 38.005056725436965,
+      "ns_per_element": 0.052624576104405345
+    },
+    {
+      "kernel": "float32",
+      "threads": 10,
+      "gflop_s": 165.1903424915028,
+      "ns_per_element": 0.12107245313707596
+    },
+    {
+      "kernel": "sq8",
+      "threads": 1,
+      "gflop_s": 4.7956123049103825,
+      "ns_per_element": 0.4170478914553071
+    },
+    {
+      "kernel": "sq8",
+      "threads": 10,
+      "gflop_s": 25.35455538708869,
+      "ns_per_element": 0.7888128856790999
+    }
+  ]
+}

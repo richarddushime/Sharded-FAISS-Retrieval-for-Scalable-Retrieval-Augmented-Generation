@@ -1,10 +1,10 @@
 """
 FAISS search helpers.
 
-search_topk:       single-vector query  — used per-query in coordinator logic
-batch_search_topk: matrix query (nq, d) — FAISS calls its internal OpenMP
-                   parallelism across the nq queries; shard ranks call this
-                   to exploit intra-node thread parallelism during Stage 2.
+search_topk:       one query vector; a single-query call leaves FAISS's OpenMP
+                   threads idle.
+batch_search_topk: an (nq, d) matrix; FAISS splits the nq queries over its OpenMP
+                   threads, which is the intra-rank data parallelism of Stage 2.
 """
 from __future__ import annotations
 
@@ -46,12 +46,7 @@ def search_topk(index, query_vec: np.ndarray, top_k: int) -> SearchResult:
 
 
 def batch_search_topk(index, query_matrix: np.ndarray, top_k: int) -> BatchSearchResult:
-    """
-    Search index for a batch of queries simultaneously.
-
-    FAISS's index.search() on a 2-D matrix uses its internal OpenMP parallel
-    regions to process multiple queries in parallel — this is intra-node
-    (thread-level) data parallelism within a single shard rank.
+    """Search a batch of queries in one call, so FAISS's OpenMP pool splits the batch.
 
     Args:
         index:        FAISS index (any family — Flat, IVF, HNSW, PQ)

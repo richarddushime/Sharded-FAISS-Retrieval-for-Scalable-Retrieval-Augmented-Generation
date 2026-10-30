@@ -1,6 +1,13 @@
+"""Build one sharded index set per shard count with build_index.py.
+
+    python scripts/build_indexes_sweep.py --input-jsonl data/scifact.jsonl --shards-list 1,2,4
+
+Writes indexes/<dataset>/s<S>/ for each S.
+"""
 from __future__ import annotations
 
 import argparse
+import subprocess
 from pathlib import Path
 
 from sharded_faiss.io import read_jsonl
@@ -19,7 +26,6 @@ def main() -> None:
     ap.add_argument("--model", type=str, default="sentence-transformers/all-MiniLM-L6-v2")
     args = ap.parse_args()
 
-    # Light sanity check early.
     rows = read_jsonl(args.input_jsonl)
     if not rows or "id" not in rows[0] or "text" not in rows[0]:
         raise SystemExit("input-jsonl must contain objects with id and text")
@@ -49,7 +55,7 @@ def main() -> None:
             args.model,
         ]
         print("Running:", " ".join(cmd))
-        rc = __import__("subprocess").call(cmd)
+        rc = subprocess.call(cmd)
         if rc != 0:
             raise SystemExit(rc)
 

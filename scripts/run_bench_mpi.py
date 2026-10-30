@@ -1,71 +1,53 @@
 """
-run_bench_mpi.py — 4-stage task-parallel pipeline over MPI shard topology.
+run_bench_mpi.py — the serving path: a four-stage query pipeline over MPI shard ranks.
 
-Parallelism axes demonstrated
-──────────────────────────────
-  Data (inter-node MPI):
-      S MPI shard ranks each run IDENTICAL FAISS ANN search on DISJOINT corpus
-      partitions.  Same algorithm, different data → data parallelism.
+    python scripts/run_bench_mpi.py --index-root indexes/scifact/s4 --shards 4
+    mpirun -np 5 python scripts/run_bench_mpi.py --index-root indexes/scifact/s4 --shards 4
 
-  Task (intra-node threads):
-      Coordinator runs a 3-thread pipeline where each thread executes a
-      DIFFERENT algorithm concurrently on DIFFERENT query batches:
-        Thread-1 Encoder   — transformer neural-net inference (sentence-transformers)
-        Thread-2 MPI main  — MPI bcast/gather collectives (network I/O)
-        Thread-3 Merger    — heap sort (parallel_merge_topk) + BM25 lexical scoring
-      These three are algorithmically unrelated operations.  Running them
-      concurrently on successive query micro-batches is task parallelism.
+Without mpirun the whole query path runs in one process (_run_standalone). Under MPI,
+rank 0 encodes, merges and reranks, and ranks 1..S each search one shard.
 
-  Intra-node OpenMP (shard ranks):
-      Each shard rank calls FAISS batch_search_topk() which passes a (nq, d)
-      query matrix to FAISS; FAISS uses its internal OpenMP thread pool to
-      search all nq queries in parallel within the shard.
+  Data parallelism: the S shard ranks run the same FAISS search on disjoint
+      partitions, and inside each rank FAISS's OpenMP pool splits the nq queries of a
+      micro-batch.
+  Task parallelism: with --schedule pipelined the coordinator runs three threads on
+      different micro-batches (Thread-1 encodes, the main thread runs the collectives,
+      Thread-3 merges and reranks). --schedule sequential runs the same stage code one
+      batch at a time and is the baseline for the pipeline speedup.
 
 Pipeline timeline (steady state)
-─────────────────────────────────
   Batch:         B0           B1           B2
   Enc-Thread:  [enc B0]    [enc B1]    [enc B2]
   MPI-Thread:          [bcast0][gath0][bcast1][gath1][bcast2]
   Merge-Thread:                      [merge+rerank B0][merge+rerank B1]
   Shard ranks:               [srch B0]           [srch B1]
 
-  At steady state a batch leaves the pipeline once per slowest-stage time, so the
-  pipeline speedup over --schedule sequential is bounded by
-  (sum of stage times) / (slowest stage time).
+  A batch leaves the pipeline once per slowest-stage time, so the speedup over
+  --schedule sequential is bounded by (sum of stage times) / (slowest stage time).
 
-MPI protocol (batch mode)
-──────────────────────────
-  Coordinator → all ranks: bcast(int nq)         — query count; 0 = stop
-  if nq > 0:
-    Coordinator → all ranks: bcast(float32 q_vecs[nq, d])
-    Shard ranks: batch_search_topk → gather(results) back to coordinator
-    Coordinator: receives gathered results, pushes to merge thread
-  if nq == 0:
-    All ranks: gather(None) to drain, then break
+MPI protocol per micro-batch
+  rank 0 -> all: bcast(int nq), where 0 means stop
+  nq > 0:   bcast(float32 q_vecs[nq, d]); the shards search and gather() their
+            candidate lists to rank 0
+  nq == 0:  every rank calls gather(None) once more, so all ranks issue the same
+            collective sequence, and the shard loops end
 
 Straggler timeout (--timeout-s > 0)
-─────────────────────────────────────
-  Uses MPI point-to-point isend/irecv so shard sends are non-blocking.
-  Coordinator polls with Request.test() until deadline, then cancels
-  remaining requests (stragglers get None → excluded from merge).
+  Shards reply with isend; the coordinator polls one irecv per shard until the
+  deadline and cancels the rest, so a late shard's candidates are missing from the
+  merge. Both sides must stay point-to-point: a shard-side gather() would have no
+  matching collective on rank 0, which MPI leaves undefined (it can complete under
+  eager buffering on one host and deadlock elsewhere). There is no acknowledgement
+  handshake, which is adequate on one host; a wide-area deployment would need one.
 
 Replicated encoders (--encoder-ranks E > 0, pipelined only)
-────────────────────────────────────────────────────────────
-  World ranks S+1..S+E are CPU encoder replicas (data parallelism over query
-  batches). _encoder_owner() assigns each batch statically: a --gpu-share fraction
-  stays on the coordinator's GPU thread, the rest is dealt round-robin to the
-  replicas, which send (vectors, encode time) point-to-point with tag = batch id.
-  Search collectives run on a sub-communicator of the coordinator and shard ranks,
-  so the replicas never take part in bcast/gather; the coordinator still issues
-  every MPI call from its main thread.
-  This path deliberately avoids comm.gather() entirely on both sides —
-  gather() is a blocking collective that needs every rank (including
-  root) to call it in lockstep, and the coordinator only wants to wait
-  up to the deadline, not indefinitely. Mixing point-to-point recv on
-  the coordinator with a collective gather() on the shards would
-  deadlock every shard rank on the first batch.
-  Note: correct for shared-memory MPI (Docker/K8s same-node); for real
-  WAN deployments a proper ACK handshake is needed.
+  World ranks S+1..S+E encode on the CPU. _encoder_owner() assigns each batch
+  statically, a --gpu-share fraction to the coordinator's GPU thread and the rest
+  round-robin to the replicas, which send (vectors, encode time) point-to-point with
+  tag = batch id. Search collectives run on a sub-communicator of the coordinator and
+  shard ranks, and the coordinator still issues every MPI call from its main thread.
+  The encode queue must then hold more than a few batches (--encode-queue-depth), or
+  the GPU thread stalls behind a slower CPU-encoded batch.
 """
 from __future__ import annotations
 
@@ -79,6 +61,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sharded_faiss.config import IndexConfig
 from sharded_faiss.distributed.mpi_topology import MpiTopology
 from sharded_faiss.embed.encoder import Encoder
 from sharded_faiss.index.faiss_factory import build_index, load_index, set_faiss_threads
@@ -88,7 +71,6 @@ from sharded_faiss.observability.metrics import PipelineStats, StageTimes, Timer
 from sharded_faiss.rerank.bm25 import BM25Index
 from sharded_faiss.shard.storage import ShardStore
 
-# ─── helpers ──────────────────────────────────────────────────────────────────
 
 def recall_at_k(gold: np.ndarray, got: np.ndarray, k: int) -> float:
     g = set(map(int, gold[:k]))
@@ -124,7 +106,6 @@ def _batched(lst: list, size: int):
         yield lst[i : i + size]
 
 
-# ─── straggler-aware gather (MPI point-to-point, non-blocking) ────────────────
 
 def _gather_with_timeout(comm, shard_ranks: list[int], tag: int, timeout_s: float):
     """
@@ -146,7 +127,7 @@ def _gather_with_timeout(comm, shard_ranks: list[int], tag: int, timeout_s: floa
         for r in done_ranks:
             del reqs[r]
         if reqs:
-            time.sleep(1e-5)  # 10 µs spin
+            time.sleep(1e-5)
 
     for rank, req in reqs.items():
         req.cancel()
@@ -210,7 +191,6 @@ def _recalls_in_order(gold, k: int, q_vecs_by_batch: dict, final_ids: dict) -> l
     return [recall_at_k(gold_ids[i], final_ids[key], k) for i, key in enumerate(order)]
 
 
-# ─── standalone (no MPI) 4-stage pipeline ─────────────────────────────────────
 
 def _run_standalone(args: argparse.Namespace) -> None:
     """
@@ -245,7 +225,7 @@ def _run_standalone(args: argparse.Namespace) -> None:
 
     gold_ids_arr = np.concatenate(all_ids).astype(np.int64)
     gold_vecs_arr = np.concatenate(all_vecs).astype(np.float32)
-    gold_cfg = __import__("sharded_faiss.config").config.IndexConfig(
+    gold_cfg = IndexConfig(
         kind="flat", dim=int(gold_vecs_arr.shape[1]), metric="ip"
     )
     gold = build_index(gold_cfg, gold_vecs_arr, ids=gold_ids_arr)
@@ -254,10 +234,8 @@ def _run_standalone(args: argparse.Namespace) -> None:
     if args.use_rerank:
         reranker = BM25Index.build(all_texts, gold_ids_arr.tolist())
 
-    meta0 = (args.index_root / "shard_0000" / "meta.jsonl").read_text().splitlines()
-    rng = np.random.default_rng(args.seed)
-    q_lines = rng.choice(meta0, size=min(args.queries, len(meta0)), replace=False)
-    query_texts = [json.loads(line)["text"] for line in q_lines]
+    query_texts = _load_query_texts(args.index_root, args.index_root / "shard_0000",
+                                    args.queries, args.seed)
     batches = list(_batched(query_texts, args.mpi_batch))
 
     # Loading the model takes seconds and happens once per process. Inside the
@@ -342,10 +320,9 @@ def _run_standalone(args: argparse.Namespace) -> None:
             while (item := srch_q.get()) is not None:
                 merge_rerank(*item)
 
-        # TASK PARALLELISM. While Stage 2 searches B_i, Stage 1 encodes B_{i+1} and
-        # Stages 3-4 merge and rerank B_{i-1}: three algorithmically different
-        # routines on three different batches at once. Torch and FAISS release the
-        # GIL inside their kernels, which is what lets these threads overlap.
+        # While Stage 2 searches B_i, Stage 1 encodes B_{i+1} and Stages 3-4 merge and
+        # rerank B_{i-1}. Torch and FAISS release the GIL inside their kernels, which is
+        # what lets these threads overlap.
         threads = [
             threading.Thread(target=stage1_encode, name="Enc", daemon=True),
             threading.Thread(target=stage2_search, name="Srch", daemon=True),
@@ -361,7 +338,6 @@ def _run_standalone(args: argparse.Namespace) -> None:
     _report(args, "standalone", ps, recalls, latencies_ms, device)
 
 
-# ─── MPI coordinator path ──────────────────────────────────────────────────────
 
 def _run_mpi_coordinator(
     comm, topo: MpiTopology, args: argparse.Namespace,
@@ -469,9 +445,9 @@ def _run_mpi_coordinator(
             while (item := res_q.get()) is not None:
                 merge_rerank(*item)
 
-        # TASK PARALLELISM (MPI mode). Same decomposition as standalone, but Stage 2
-        # runs on the shard ranks: while this thread is inside the collectives for
-        # B_i, the encoder works on B_{i+1} and the merger on B_{i-1}.
+        # Same decomposition as standalone, but Stage 2 runs on the shard ranks: while
+        # this thread is inside the collectives for B_i, the encoder works on B_{i+1}
+        # and the merger on B_{i-1}.
         enc_thread = threading.Thread(target=encoder_worker, name="Enc", daemon=True)
         merg_thread = threading.Thread(target=merger_worker, name="Merg", daemon=True)
         enc_thread.start()
@@ -497,7 +473,6 @@ def _run_mpi_coordinator(
     _report(args, "mpi", ps, recalls, latencies_ms, device)
 
 
-# ─── MPI encoder replica path ──────────────────────────────────────────────────
 
 def _run_mpi_encoder(world, args: argparse.Namespace) -> None:
     """CPU encoder replica: encode the batches _encoder_owner() assigns to this rank
@@ -523,20 +498,13 @@ def _run_mpi_encoder(world, args: argparse.Namespace) -> None:
         req.wait()
 
 
-# ─── MPI shard path ────────────────────────────────────────────────────────────
 
 def _run_mpi_shard(
     comm, topo: MpiTopology, args: argparse.Namespace, shard_index
 ) -> None:
-    """
-    Shard rank event loop: receive batched query vectors, search with FAISS
-    (OpenMP intra-rank), send results back to coordinator.
-
-    FAISS batch_search_topk() passes a (nq, d) matrix to FAISS which uses its
-    internal OpenMP thread pool → intra-node thread parallelism on each shard.
-
-    When timeout_s > 0: use non-blocking isend so coordinator can apply cutoff.
-    """
+    """Shard rank loop: receive each micro-batch, search it with one batched FAISS call,
+    and return the candidate lists by gather(), or by isend when the straggler timeout
+    is enabled. nq == 0 ends the loop."""
     if args.omp_threads > 0:
         set_faiss_threads(args.omp_threads)
 
@@ -550,7 +518,6 @@ def _run_mpi_shard(
         q_vecs: np.ndarray = comm.bcast(None, root=topo.coordinator_rank)
         q_vecs = np.asarray(q_vecs, dtype=np.float32)
 
-        # Batch FAISS ANN search — uses FAISS OpenMP internally
         br = batch_search_topk(shard_index, q_vecs, args.m)
         batch_results = [
             CandidateList(ids=br.ids[qi], scores=br.scores[qi])
@@ -558,22 +525,18 @@ def _run_mpi_shard(
         ]
 
         if args.timeout_s > 0:
-            # Point-to-point only: the coordinator drains this round with
-            # _gather_with_timeout() (irecv/.test()/.cancel()), NOT comm.gather().
-            # comm.gather() is a blocking collective that requires every rank
-            # (including root) to call it in lockstep; calling it here while the
-            # coordinator only does point-to-point recvs would deadlock every
-            # shard rank on the very first batch.
+            # The coordinator drains this round with _gather_with_timeout(), so the reply
+            # must be point-to-point: a gather() here would have no matching collective
+            # on rank 0 (see the module docstring). The tag must match round_trip().
             tag = batch_id % 997
             req = comm.isend(batch_results, dest=topo.coordinator_rank, tag=tag)
-            req.wait()  # non-blocking send: completes once buffered in MPI layer
+            req.wait()
         else:
             comm.gather(batch_results, root=topo.coordinator_rank)
 
         batch_id += 1
 
 
-# ─── entry point ──────────────────────────────────────────────────────────────
 
 def main() -> None:
     ap = argparse.ArgumentParser(
@@ -615,7 +578,6 @@ def main() -> None:
                     help="append one JSON result row to this file")
     args = ap.parse_args()
 
-    # ── MPI init ──────────────────────────────────────────────────────────────
     try:
         from mpi4py import MPI
         comm = MPI.COMM_WORLD
@@ -648,13 +610,11 @@ def main() -> None:
 
     encoder = Encoder(model_name=args.model, device=args.device)
 
-    # ── Shard rank: load local index ──────────────────────────────────────────
     shard_index = None
     if topo.is_shard_rank:
         shard_dir = args.index_root / f"shard_{topo.shard_id:04d}"
         shard_index = load_index(shard_dir / "faiss.index")
 
-    # ── Coordinator: build gold index + collect corpus texts for BM25 ─────────
     gold = None
     query_texts: list[str] = []
     all_texts: list[str] = []
@@ -676,7 +636,7 @@ def main() -> None:
 
         gold_ids = np.concatenate(all_ids_l).astype(np.int64)
         gold_vecs = np.concatenate(all_vecs_l).astype(np.float32)
-        gold_cfg = __import__("sharded_faiss.config").config.IndexConfig(
+        gold_cfg = IndexConfig(
             kind="flat", dim=int(gold_vecs.shape[1]), metric="ip"
         )
         gold = build_index(gold_cfg, gold_vecs, ids=gold_ids)
@@ -688,7 +648,6 @@ def main() -> None:
             args.seed,
         )
 
-    # ── Dispatch ──────────────────────────────────────────────────────────────
     if topo.is_coordinator:
         _run_mpi_coordinator(
             comm, topo, args, encoder, gold, query_texts, all_texts, gold_ids, world

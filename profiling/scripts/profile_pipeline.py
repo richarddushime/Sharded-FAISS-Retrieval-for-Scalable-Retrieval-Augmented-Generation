@@ -46,6 +46,7 @@ def main() -> None:
     # Imports and model load happen here, outside the profiler's view.
     t0 = time.perf_counter()
     from run_bench import bench_sharded_standalone
+
     from sharded_faiss.embed.encoder import Encoder
 
     model = "sentence-transformers/all-MiniLM-L6-v2"

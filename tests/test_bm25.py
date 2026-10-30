@@ -1,9 +1,7 @@
 """Stage 4 (BM25 lexical rerank).
 
-BM25 is the project's "algorithmically distinct task" — the thing that makes the
-pipeline task-parallel rather than four flavours of the same ANN op. These tests
-pin its ranking semantics so a refactor cannot quietly turn it into a no-op
-pass-through, which would still produce plausible timings.
+These tests pin the ranking semantics, so a refactor cannot turn the reranker into
+a pass-through that would still produce plausible timings.
 """
 from __future__ import annotations
 
@@ -81,7 +79,7 @@ def test_length_normalisation_prefers_the_shorter_document() -> None:
     assert scores[0] > scores[1]
 
 
-def test_idf_formula_matches_bm25_plus_definition() -> None:
+def test_idf_formula_matches_the_non_negative_lucene_variant() -> None:
     """Guards the exact IDF variant; a silent switch would shift every score."""
     idx = BM25Index.build(["alpha beta", "beta gamma"], [0, 1])
     n_docs, df_beta = 2, 2

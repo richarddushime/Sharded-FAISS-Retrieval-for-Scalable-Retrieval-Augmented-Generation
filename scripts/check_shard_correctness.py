@@ -1,23 +1,29 @@
 """check_shard_correctness.py — end-to-end sharded-vs-exhaustive recall check.
 
-Validates claim C1 (sharding is lossless) against a *real* corpus and real
-embeddings: it re-embeds the shard payloads into one exhaustive index and
-compares its top-k against the merged sharded top-k.
+Validates claim C1 of ARTIFACT.md (sharding is lossless) on a real corpus and real
+embeddings: it loads the shard payloads into one exhaustive index and compares its
+top-k with the merged sharded top-k. The equality holds only for exact (Flat) shard
+indexes; on IVF shards, such as indexes/scifact/s4, a mismatch measures ANN
+approximation rather than sharding.
 
 This is the experiment-tier counterpart to tests/test_sharded_equivalence.py,
 which proves the same property on synthetic vectors in milliseconds and without
 a model download. Run this once per built index set; run the pytest version on
 every commit.
 
-    python scripts/check_shard_correctness.py --index-root indexes/scifact/s4 --shards 4
+    python scripts/build_index.py --input-jsonl data/scifact.jsonl --out indexes/scifact_flat/s4 \
+        --shards 4 --index-kind flat
+    python scripts/check_shard_correctness.py --index-root indexes/scifact_flat/s4 --shards 4
 """
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
 
+from sharded_faiss.config import IndexConfig
 from sharded_faiss.embed.encoder import Encoder
 from sharded_faiss.index.faiss_factory import build_index, load_index
 from sharded_faiss.index.search import search_topk
@@ -51,7 +57,7 @@ def main() -> None:
 
     gold_ids = np.concatenate(all_ids, axis=0).astype(np.int64, copy=False)
     gold_vecs = np.concatenate(all_vecs, axis=0).astype(np.float32, copy=False)
-    gold_cfg = __import__("sharded_faiss.config").config.IndexConfig(
+    gold_cfg = IndexConfig(
         kind="flat", dim=int(gold_vecs.shape[1]), metric="ip"
     )
     gold = build_index(gold_cfg, gold_vecs, ids=gold_ids)
@@ -59,7 +65,7 @@ def main() -> None:
     meta0 = (args.index_root / "shard_0000" / "meta.jsonl").read_text(encoding="utf-8").splitlines()
     rng = np.random.default_rng(args.seed)
     q_lines = rng.choice(meta0, size=min(args.queries, len(meta0)), replace=False)
-    queries = [__import__("json").loads(line)["text"] for line in q_lines]
+    queries = [json.loads(line)["text"] for line in q_lines]
     q_vecs = encoder.encode_texts(queries, batch_size=args.batch_size)
 
     for qi in range(q_vecs.shape[0]):

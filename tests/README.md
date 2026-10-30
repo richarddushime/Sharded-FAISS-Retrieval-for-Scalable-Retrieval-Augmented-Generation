@@ -15,7 +15,7 @@ pytest -q tests/test_sharded_equivalence.py
 |---|---|
 | `test_sharded_equivalence.py` | **Claim C1**: sharded top-k is identical to unsharded top-k for exact indexes with `M >= k`, across S ∈ {1,2,4,8} and any merge-thread count |
 | `test_merge_topk.py` | Stage 3 against an exhaustive reference; FAISS `-1` padding; ragged inputs; thread-count invariance |
-| `test_bm25.py` | **Claim C7**: Stage 4 genuinely reorders, IDF discriminates, length normalisation applies, the exact BM25+ IDF variant |
+| `test_bm25.py` | **Claim C7**: Stage 4 genuinely reorders, IDF discriminates, length normalisation applies, the exact non-negative (Lucene) IDF variant |
 | `test_index_and_search.py` | FAISS wrappers: Flat exactness vs. NumPy, `nlist` clamping, id-map round-trip, save/load fidelity |
 | `test_partition.py` | Shard assignment is deterministic, balanced, and a disjoint cover |
 | `test_topology_and_metrics.py` | Coordinator/shard role split; overlap-savings arithmetic; stage breakdown reconciles with `sequential_sum` |

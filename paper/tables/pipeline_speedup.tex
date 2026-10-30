@@ -12,12 +12,11 @@ Standalone & 2.52 & 2.38 & 1.06$\times$ & 1.12$\times$ & 1.13$\times$ & 89\% \\
 MPI ($S{+}1$ ranks) & 2.79 & 2.89 & 0.97$\times$ & 1.19$\times$ & 1.19$\times$ & 84\% \\
 \bottomrule
 \end{tabular}}
-\caption{Pipeline (task-parallel) speedup, BEIR \emph{scifact}, $S=4$,
-400 queries, median of three runs per cell, encoder warmed up before timing.
-\emph{Measured} is $T_\mathrm{seq}/T_\mathrm{pipe}$ for the same stage code run
-sequentially and pipelined; \emph{bound} is $\sum_i t_i/\max_i t_i$ from the sequential
-stage times; \emph{stage-sum/wall} is the overlap-based estimate
-$\sum_i T_{\mathrm{stage},i}/T_\mathrm{wall}$ from the pipelined run, which counts the
-slow-down of stages under contention as overlap and therefore overstates the gain.}
+\caption{Pipeline (task-parallel) speedup, \emph{scifact}, $S=4$,
+400 queries, median of three runs, encoder warmed up.
+\emph{Measured} is $T_\mathrm{seq}/T_\mathrm{pipe}$ for the same stage code;
+\emph{bound} is $\sum_i t_i/\max_i t_i$ from the sequential stage times;
+\emph{stage-sum/wall} is the overlap estimate $\sum_i T_{\mathrm{stage},i}/T_\mathrm{wall}$,
+which overstates the gain (Section~\ref{sec:correctness}).}
 \label{tab:pipespeedup}
 \end{table}

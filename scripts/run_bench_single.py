@@ -1,3 +1,8 @@
+"""Single-index baseline: embed a corpus, build one index, and time per-query search
+and recall@k against an exact index over the same vectors.
+
+    python scripts/run_bench_single.py --input-jsonl data/scifact.jsonl --index-kind ivf_flat
+"""
 from __future__ import annotations
 
 import argparse
@@ -6,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sharded_faiss.config import IndexConfig
 from sharded_faiss.embed.encoder import Encoder
 from sharded_faiss.index.faiss_factory import build_index
 from sharded_faiss.index.search import search_topk
@@ -49,7 +55,7 @@ def main() -> None:
         vectors = enc.encode_texts(texts, batch_size=args.batch_size)
     print(f"Encoded corpus: n={len(texts)} dim={vectors.shape[1]} in {t_embed.dt:.3f}s")
 
-    cfg = __import__("sharded_faiss.config").config.IndexConfig(
+    cfg = IndexConfig(
         kind=args.index_kind,
         dim=args.dim,
         metric=args.metric,
@@ -60,16 +66,16 @@ def main() -> None:
         index = build_index(cfg, vectors, ids=ids)
     print(f"Built index: ntotal={index.ntotal} in {t_build.dt:.3f}s")
 
-    # Gold via exact flat index for recall, using same vectors.
-    gold_cfg = __import__("sharded_faiss.config").config.IndexConfig(
+    gold_cfg = IndexConfig(
         kind="flat", dim=args.dim, metric=args.metric
     )
     gold = build_index(gold_cfg, vectors, ids=ids)
 
     times = []
     recalls = []
-    eval_overhead_s = 0.0  # exact gold-index search for recall@k; not part of the
-                            # production search path, excluded from QPS below
+    # The exact search that computes recall is evaluation, not serving, and is
+    # excluded from the QPS below.
+    eval_overhead_s = 0.0
     with Timer() as t_qembed:
         q_vecs = enc.encode_texts(queries, batch_size=args.batch_size)
     print(f"Encoded queries: n={len(queries)} in {t_qembed.dt:.3f}s")

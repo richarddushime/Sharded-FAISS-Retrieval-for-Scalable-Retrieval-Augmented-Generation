@@ -5,9 +5,9 @@ Runs bench_sharded_standalone across a list of shard counts, measures
 per-stage latencies (encode / search / merge / rerank), fits a QPS scaling
 law, and emits JSONL results + a timing breakdown table.
 
-Per-stage timing shows the contribution of each pipeline stage and, when
-combined with run_bench_mpi.py (pipeline mode), can be compared against the
-pipeline overlap savings to quantify the benefit of task parallelism.
+Shards are searched in turn on one thread, so the sweep measures the cost of
+partitioning itself, without parallel search. Pipeline speedup is measured by
+run_bench_mpi.py (--schedule sequential against --schedule pipelined).
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sharded_faiss.config import IndexConfig
 from sharded_faiss.embed.encoder import Encoder
 from sharded_faiss.index.faiss_factory import build_index, load_index, set_faiss_threads
 from sharded_faiss.index.search import search_topk
@@ -42,7 +43,6 @@ class BenchResult:
     p95_ms: float
     p99_ms: float
     qps: float
-    # per-stage averages (ms)
     encode_ms_avg: float = 0.0
     search_ms_avg: float = 0.0
     merge_ms_avg: float = 0.0
@@ -94,7 +94,7 @@ def bench_sharded_standalone(
 
     gold_ids_arr = np.concatenate(all_ids).astype(np.int64)
     gold_vecs_arr = np.concatenate(all_vecs).astype(np.float32)
-    gold_cfg = __import__("sharded_faiss.config").config.IndexConfig(
+    gold_cfg = IndexConfig(
         kind="flat", dim=int(gold_vecs_arr.shape[1]), metric="ip"
     )
     gold = build_index(gold_cfg, gold_vecs_arr, ids=gold_ids_arr)
@@ -118,10 +118,10 @@ def bench_sharded_standalone(
 
     ps = PipelineStats()
     recalls, per_q = [], []
-    eval_overhead_s = 0.0  # exact gold-index search for recall@k; not part of the
-                            # production pipeline — excluded from per-query latency
-                            # and QPS so the shard-count scaling curve isn't masked
-                            # by a fixed O(N) eval cost that doesn't shrink with S.
+    # The exact search that computes recall is evaluation, not serving: it is timed
+    # separately and excluded from latency and QPS, since its fixed O(N) cost would
+    # otherwise mask how the per-shard search changes with S.
+    eval_overhead_s = 0.0
     t_start = time.perf_counter()
 
     for qi in range(q_vecs.shape[0]):

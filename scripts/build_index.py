@@ -100,7 +100,6 @@ def main() -> None:
         json.dumps(asdict(cfg), default=str, indent=2), encoding="utf-8"
     )
 
-    # Embed corpus (single-threaded; GPU/CPU batched)
     rows = read_jsonl(cfg.input_jsonl)
     ids = np.array([int(r["id"]) for r in rows], dtype=np.int64)
     texts = [str(r["text"]) for r in rows]
@@ -113,7 +112,6 @@ def main() -> None:
 
     shard_ids = hash_partition(ids, cfg.shard_count)
 
-    # Build shard indexes — in parallel (data parallelism) or sequentially
     if cfg.parallel_build and cfg.shard_count > 1:
         print(
             f"Building {cfg.shard_count} shard indexes in parallel "

@@ -29,8 +29,8 @@ Two simpler decompositions were rejected after measurement
 (results/raw/scaling_ivf_flat_independent_shards.jsonl): independent per-shard
 quantizers with nlist/r cells and nprobe/r probes keep work constant but lose
 recall (0.95 -> 0.80 at r=8), while replicating the full quantizer on every
-rank keeps recall but multiplies the coarse work, about half of the sequential
-cost, by r.
+rank keeps recall but multiplies the coarse phase, 39% of sequential IVF-Flat
+search time, by r.
 
 Queries are corpus embeddings sampled with a fixed seed, matching the other
 drivers; no encoder is loaded, so torch never enters these processes.

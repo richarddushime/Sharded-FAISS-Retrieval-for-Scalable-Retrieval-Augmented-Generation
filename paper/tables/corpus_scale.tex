@@ -18,9 +18,9 @@ Corpus & $S$ & Recall@10 & search (ms) & p99 (ms) & QPS & QPS range \\
 \bottomrule
 \end{tabular}}
 \caption{Shard sweep of the serving path at two corpus scales: median of three runs with
-alternating shard order, 200 queries each, encoder warmed up, BM25 off. QPS is
-retrieval-only (search and merge). \emph{search} is the time per query summed over all
-shards, which this driver searches in turn on one thread. Recall varies with $S$ under the
-confound of Section~\ref{sec:confound} and is not evidence of a sharding effect.}
+alternating shard order, 200 queries each, encoder warmed up, BM25 off. QPS is retrieval-only
+(search and merge); \emph{search} is the time per query summed over the shards, searched in
+turn on one thread. Recall varies with $S$ under the confound of
+Section~\ref{sec:confound}.}
 \label{tab:corpusscale}
 \end{table}

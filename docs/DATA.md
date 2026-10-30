@@ -134,6 +134,10 @@ scaling-law coefficients).
 | `scaling_ivf_flat.jsonl`, `scaling_ivf_sq8.jsonl`, `scaling_flat.jsonl` | `scripts/run_scaling_sweep.sh` | Strong scaling, r ranks × t threads; 5 timed passes per row |
 | `scaling_ivf_flat_independent_shards.jsonl` | earlier `run_scaling.py` design | Independent per-shard quantizers (nlist/r, nprobe/r); kept as evidence for the recall loss that ruled the design out |
 | `bandwidth_probe.jsonl` | `scripts/probe_bandwidth.py` | Aggregate memory bandwidth vs processes |
+| `weak_scaling_ivf_flat.jsonl`, `weak_scaling_ivf_sq8.jsonl` | `scripts/run_weak_scaling.sh` | Weak scaling, 480 queries per processing element; 5 timed passes per row |
+| `compute_probe.json` | `scripts/probe_compute.py` | Cache-resident compute ceilings (float32, 8-bit) on 1 and 10 threads, best of 5; roofline ceilings |
+| `encoder_scaling.jsonl` | `scripts/run_encoder_scaling.py` | Data-parallel encoder replicas (CPU ranks, GPU, GPU + CPU), median of 3 passes |
+| `pipeline_encoders.jsonl` | `scripts/run_pipeline_encoders.sh` | Encoder replicas inside the MPI pipeline (GPU + E CPU ranks), with and without `mpi_yield_when_idle`, encode-queue depth 32 or 3; 4 runs per configuration, 20 s cool-down, alternating order |
 | `pipeline_speedup.jsonl` | `scripts/run_pipeline_speedup.sh` | Sequential vs pipelined schedule, standalone and MPI, 3 runs each |
 | `shard_sweep_repeated.jsonl` | `scripts/run_shard_sweep_repeated.sh` | Both corpora, 3 runs with alternating shard order, BM25 off |
 | `docker/scaling_docker_ivf_flat.jsonl` | `scripts/run_scaling_docker.sh` | Container-per-rank (TCP) vs one container (shared memory), 3 launches per configuration |

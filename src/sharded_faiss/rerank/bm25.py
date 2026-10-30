@@ -1,14 +1,8 @@
-"""
-BM25 lexical reranker — algorithmically distinct from FAISS ANN search.
+"""BM25 lexical reranker, Stage 4 of the query pipeline.
 
-ANN (Stage 2): dense cosine/inner-product distances in float32 embedding space,
-               implemented via IVF cluster probing or HNSW graph traversal.
-BM25 (Stage 4): sparse term-frequency × inverse-document-frequency scoring over
-               tokenised text bags — entirely different data structures and math.
-
-Running BM25 reranking in a separate thread concurrently with the next batch's
-ANN search gives true task parallelism: two algorithmically unrelated operations
-executing simultaneously on different query batches.
+Scores sparse token counts rather than dense vectors, so it shares no data structure
+with the ANN search of Stage 2 and runs on a different micro-batch than the search.
+The scoring loops are pure Python and hold the GIL.
 """
 from __future__ import annotations
 
@@ -25,10 +19,10 @@ def _tokenize(text: str) -> list[str]:
 
 @dataclass
 class BM25Index:
-    """BM25+ reranker built from raw text metadata stored alongside FAISS shards.
+    """BM25 reranker built from the raw text stored alongside the FAISS shards.
 
     Usage:
-        idx = BM25Index.build(texts, ids)          # offline, once per shard set
+        idx = BM25Index.build(texts, ids)          # once per corpus, before timing
         reranked = idx.rerank(query, cand_ids, k)  # online, per query
     """
 
@@ -56,7 +50,8 @@ class BM25Index:
             for tok in set(tokens):
                 df[tok] += 1
 
-        # BM25+ IDF: log((N - df + 0.5) / (df + 0.5) + 1)
+        # Non-negative IDF (the Lucene form): the +1 keeps terms in over half of the
+        # documents from scoring below zero.
         idf = {
             tok: math.log((N - n + 0.5) / (n + 0.5) + 1.0)
             for tok, n in df.items()

@@ -1,17 +1,16 @@
 # Local simulation: single container, multiple MPI ranks (coordinator + shards).
 # Requires: Docker with Linux containers (or Docker Desktop Linux VM).
 #
-# Build + run MPI benchmark (pulls the BEIR "trec-covid" corpus, ~171k docs —
-# clears this project's N>=100k scaling target — and builds indexes on first
-# run; needs network access for that one-time download, and CPU embedding
-# time for ~171k docs is non-trivial):
+# Build and run the MPI benchmark. The first run downloads the BEIR "trec-covid"
+# corpus (~171k docs), embeds it on the CPU and builds the indexes, which needs
+# network access and takes a while:
 #   docker compose run --rm mpi-sim
 #
 # Override shard count and queries:
 #   docker compose run --rm mpi-sim 8 --queries 50
 #
-# Faster/offline-friendlier backup instead (real BEIR data, but only ~5k docs
-# — downloads and embeds in well under a minute):
+# Smaller alternative (real BEIR data, ~5k docs; downloads and embeds in under a
+# minute):
 #   docker compose run --rm -e BEIR_DATASET=scifact mpi-sim
 #
 # Interactive shell (Open MPI + Python deps available):
@@ -28,7 +27,7 @@ services:
       TOKENIZERS_PARALLELISM: "false"
       OMP_NUM_THREADS: "4"
       HF_HOME: /app/.cache/huggingface
-      BEIR_DATASET: "trec-covid"   # or scifact (smaller/faster backup)
+      BEIR_DATASET: "trec-covid"   # or scifact (smaller, faster)
       # BEIR_MAX_DOCS: ""          # optional cap, e.g. "50000"
       # Hugging Face rate limits: set in your environment if needed
       # HF_TOKEN: ""

@@ -37,7 +37,7 @@ step "Environment"
 "$PYTHON" -c "import faiss, numpy; print(f'faiss {faiss.__version__}, numpy {numpy.__version__}')"
 mkdir -p "$RAW" "$PROCESSED"
 
-# ── Tier 1: offline correctness ───────────────────────────────────────────
+# Offline correctness runs in both tiers; the smoke tier stops after it.
 step "E01/E07 — correctness and rerank behaviour (offline unit tier)"
 "$PYTHON" -m pytest -q
 
@@ -58,7 +58,7 @@ if [[ "$TIER" != "full" ]]; then
   exit 2
 fi
 
-# ── Tier 2: full measurement ──────────────────────────────────────────────
+# Full tier only: download, embed, build and measure.
 step "E02 setup — corpus"
 if [[ -f "$CORPUS" ]]; then
   echo "reusing $CORPUS ($(wc -l < "$CORPUS") docs)"

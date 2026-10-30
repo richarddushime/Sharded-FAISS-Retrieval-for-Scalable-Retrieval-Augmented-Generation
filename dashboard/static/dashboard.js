@@ -5,12 +5,11 @@ const NS = "http://www.w3.org/2000/svg";
 const MAX_POINTS = 60;
 const tooltipEl = document.getElementById("tooltip");
 
-// Overwritten by /api/corpus with docs/proposal_accepted.tex Table 1's own
+// Overwritten by /api/corpus with paper/proposal.tex Table 1's own
 // target thresholds, so the KPI row can show whether the live numbers clear
 // the proposal's stated success criteria, not just display them in isolation.
 let TARGETS = { recall10_min: 0.92, p99_ms_max: 50.0, qps_min: 5000.0 };
 
-// ---------- theme ----------
 (function themeInit() {
   const btn = document.getElementById("theme-toggle");
   const order = ["system", "light", "dark"];
@@ -28,7 +27,6 @@ let TARGETS = { recall10_min: 0.92, p99_ms_max: 50.0, qps_min: 5000.0 };
   });
 })();
 
-// ---------- svg helpers ----------
 function el(tag, attrs) {
   const e = document.createElementNS(NS, tag);
   for (const k in attrs) e.setAttribute(k, attrs[k]);
@@ -53,7 +51,7 @@ function showTooltip(x, y, rowsHtml) {
 }
 function hideTooltip() { tooltipEl.style.display = "none"; }
 
-// ---------- line chart: series = [{label, color, points:[{x,y}]}] ----------
+/** @param series [{label, color, points: [{x, y}]}] */
 function drawLineChart(svg, series, opts) {
   opts = opts || {};
   svg.innerHTML = "";
@@ -124,7 +122,7 @@ function drawLineChart(svg, series, opts) {
   hitLayer.addEventListener("mouseleave", hideTooltip);
 }
 
-// ---------- bar chart: single series, [{label, value}] ----------
+/** @param items one series, [{label, value}] */
 function drawBarChart(svg, items, opts) {
   opts = opts || {};
   svg.innerHTML = "";
@@ -170,7 +168,7 @@ function drawBarChart(svg, items, opts) {
   });
 }
 
-// ---------- stacked horizontal bar (part-to-whole) ----------
+/** Part-to-whole bar: segments of one total, drawn left to right. */
 function drawStackedBar(svg, segments, legendEl) {
   svg.innerHTML = "";
   const w = svg.clientWidth || 400, h = svg.getAttribute("height") ? +svg.getAttribute("height") : 90;
@@ -217,7 +215,6 @@ function drawSparkline(svg, values, color) {
   svg.appendChild(el("circle", { cx: lx - 2, cy: ly, r: 3, fill: color }));
 }
 
-// ---------- rolling live buffers ----------
 const buf = { t: [], qps: [], p99: [], recall10: [], recall100: [], mem: [], cost: [],
   encode: [], search: [], comms: [], merge: [], rerank: [] };
 function pushTick(tick) {
@@ -287,7 +284,6 @@ function renderLive() {
   }
 }
 
-// ---------- SSE ----------
 function connectLive() {
   const badge = document.getElementById("live-badge");
   const src = new EventSource("/api/live/stream");
@@ -300,7 +296,6 @@ function connectLive() {
   src.onerror = () => { badge.innerHTML = '<span class="dot"></span>reconnecting…'; };
 }
 
-// ---------- corpus context ----------
 async function loadCorpus() {
   const res = await fetch("/api/corpus");
   const data = await res.json();
@@ -322,7 +317,6 @@ async function loadCorpus() {
     .join(' <span class="sep">&nbsp;|&nbsp;</span> ');
 }
 
-// ---------- historical (real) data ----------
 async function loadHistory() {
   const res = await fetch("/api/history");
   const data = await res.json();
@@ -350,7 +344,6 @@ async function loadHistory() {
   return { maxShards: Math.max(1, ...Object.keys(byShard).map(Number).filter((n) => !Number.isNaN(n)), 0) };
 }
 
-// ---------- control plane ----------
 let currentState = null;
 
 function renderShardGrid() {
@@ -421,7 +414,6 @@ async function initControlPlane(maxShardsFromHistory) {
   });
 }
 
-// ---------- boot ----------
 (async function boot() {
   const [{ maxShards }] = await Promise.all([loadHistory(), loadCorpus()]);
   await initControlPlane(maxShards);

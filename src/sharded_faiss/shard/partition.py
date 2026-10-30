@@ -4,8 +4,11 @@ import numpy as np
 
 
 def hash_partition(ids: np.ndarray, shard_count: int) -> np.ndarray:
-    """
-    Return shard_id for each id using a stable hash (here: modulo on int ids).
+    """Shard of each document id, ``id mod shard_count``.
+
+    A pure function of the id, so a sharded build stays comparable with the unsharded
+    baseline across runs and machines, and contiguous ids give shards that differ in
+    size by at most one.
     """
     if shard_count <= 0:
         raise ValueError("shard_count must be > 0")

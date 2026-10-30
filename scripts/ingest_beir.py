@@ -2,12 +2,9 @@
 project's corpus format ({"id": int, "text": str} JSONL, consumable directly
 by scripts/build_index.py in place of make_toy_dataset.py's synthetic corpus).
 
-Why BEIR instead of a random corpus: it ships real queries + relevance
-judgments (qrels) alongside the documents, so recall can eventually be
-validated against genuine relevance judgments, not only against this
-project's own exact-vs-sharded self-consistency check. It's also the
-benchmark family already cited in paper/proposal.tex's Related Work
-(thakur2021beir), so results built on it are directly citable.
+BEIR ships real queries and relevance judgments (qrels) with the documents, so
+recall can be checked against human judgments as well as against the exact index,
+and it is the benchmark the report cites (thakur2021beir).
 
 Downloads from the standard public BEIR mirror (the same host the official
 `beir` pip package's util.download_and_unzip() uses):
@@ -36,10 +33,9 @@ from sharded_faiss.io import read_jsonl, write_jsonl  # noqa: E402
 
 BEIR_MIRROR = "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip"
 
-# Approximate corpus sizes (docs), from the published BEIR benchmark — for
-# picking a dataset against this project's own N>=100k scaling target
-# (docs/implementation.md, known limitation #3). Not exhaustive; any BEIR
-# dataset name works even if it isn't listed here.
+# Approximate corpus sizes from the published BEIR benchmark, for choosing a corpus
+# of at least 100k documents for the scaling experiments. Any BEIR dataset name
+# works, listed here or not.
 KNOWN_DATASETS = {
     "nfcorpus": 3_633,
     "scifact": 5_183,

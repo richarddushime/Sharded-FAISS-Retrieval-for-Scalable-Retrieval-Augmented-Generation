@@ -1,15 +1,12 @@
-"""
-Stage timing and pipeline overlap accounting.
+"""Stage timing and pipeline overlap accounting.
 
-StageTimes records per-stage wall-clock seconds for one query (or one batch).
-PipelineStats aggregates across all queries and computes how much wall time
-was saved by running the 4-stage pipeline (encode ∥ search ∥ merge ∥ rerank)
-concurrently vs. sequentially.
+StageTimes records per-stage wall-clock seconds for one query (or one batch);
+PipelineStats aggregates them and compares their sum with the wall time.
 
-    overlap_savings = max(0, sum_of_stage_times - actual_wall_time)
-
-A positive overlap_savings value is direct evidence that task parallelism
-reduced end-to-end latency.
+The overlap figures (overlap_savings_s, pipeline_speedup) overstate the benefit of
+pipelining: stages slowed by contention in the pipelined run count as overlap. The
+speedup the report uses is the wall time of --schedule sequential divided by that of
+--schedule pipelined.
 """
 from __future__ import annotations
 
@@ -51,13 +48,11 @@ class StageTimes:
 
 @dataclass
 class PipelineStats:
-    """
-    Aggregated timing across all queries; computes pipeline overlap savings.
+    """Timing aggregated over all queries.
 
-    sequential_sum_s: what total time would be if all stages ran one-after-another
-    wall_s:           actual elapsed wall clock time with pipeline overlap
-    overlap_savings_s = sequential_sum_s - wall_s  (positive = task parallelism helped)
-    pipeline_speedup  = sequential_sum_s / wall_s   (> 1.0 means pipeline was beneficial)
+    sequential_sum_s is the sum of the stage times measured in this run and wall_s
+    the elapsed time; overlap_savings_s and pipeline_speedup are derived from them
+    and overstate the pipelining gain (see the module docstring).
     """
     totals: StageTimes = field(default_factory=StageTimes)
     wall_s: float = 0.0
@@ -87,7 +82,6 @@ class PipelineStats:
             "queries": float(self.query_count),
             "wall_s": self.wall_s,
             "qps": self.query_count / max(self.wall_s, 1e-9),
-            # per-query averages (ms)
             "encode_ms_avg": self.totals.encode_s / q * 1000,
             # fanout/gather are the MPI collectives. They contribute to
             # sequential_sum_s, so reporting them keeps the printed stage
@@ -97,7 +91,6 @@ class PipelineStats:
             "gather_ms_avg": self.totals.gather_s / q * 1000,
             "merge_ms_avg": self.totals.merge_s / q * 1000,
             "rerank_ms_avg": self.totals.rerank_s / q * 1000,
-            # pipeline accounting
             "sequential_sum_s": self.sequential_sum_s,
             "overlap_savings_s": self.overlap_savings_s,
             "pipeline_speedup": self.pipeline_speedup,

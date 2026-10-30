@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import asdict
 from pathlib import Path
@@ -17,14 +18,12 @@ def _metric(cfg: IndexConfig) -> int:
 
 
 def _effective_nlist(requested_nlist: int, n: int) -> int:
-    """Clamp nlist to avoid degenerate IVF quantizers on small shards.
+    """Clamp nlist so small shards still train a useful IVF quantizer.
 
-    Simply clamping nlist down to n (one point per centroid) trains a
-    quantizer where every point is its own cluster, which is close to
-    useless for ANN recall. FAISS's own guidance is nlist ~ 4*sqrt(n) to
-    16*sqrt(n), with at least ~39 training points per centroid on average.
-    We honor the smaller of: what was requested, what keeps >=39 points
-    per centroid, and the sqrt(n) heuristic — and never exceed n itself.
+    Clamping only to n would give one point per centroid, every point its own cell,
+    which is useless for recall. FAISS's guidance is nlist of 4*sqrt(n) to 16*sqrt(n)
+    with at least ~39 training points per centroid, so the result is the smallest of
+    the requested value, n // 39, 4*sqrt(n) and n.
     """
     if n <= 0:
         return requested_nlist
@@ -95,7 +94,7 @@ def save_index(index, out_path: Path, cfg: IndexConfig) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     faiss.write_index(index, str(out_path))
     (out_path.parent / "index_config.json").write_text(
-        __import__("json").dumps(asdict(cfg), indent=2), encoding="utf-8"
+        json.dumps(asdict(cfg), indent=2), encoding="utf-8"
     )
 
 
