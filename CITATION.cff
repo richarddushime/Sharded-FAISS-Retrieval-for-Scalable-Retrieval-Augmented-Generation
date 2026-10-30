@@ -2,7 +2,7 @@ cff-version: 1.2.0
 title: Sharded FAISS Retrieval for Scalable Retrieval-Augmented Generation
 message: >-
   If you use this software or its results, please cite both the software
-  (this file) and the accompanying paper listed under preferred-citation.
+  (this file) and the accompanying report listed under preferred-citation.
 type: software
 authors:
   - family-names: Dushime Mudahera
@@ -11,35 +11,50 @@ authors:
 repository-code: >-
   https://github.com/richarddushime/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation
 abstract: >-
-  An MPI-sharded FAISS vector retrieval system for retrieval-augmented
-  generation. Corpus shards are searched in parallel by MPI ranks (data
-  parallelism) while a coordinator overlaps four algorithmically distinct
-  stages — transformer encoding, ANN search, heap-based top-k merge, and
-  BM25 lexical reranking — across successive query micro-batches (task
-  parallelism), with FAISS OpenMP threading inside each shard.
+  A horizontally sharded FAISS retrieval layer for retrieval-augmented
+  generation. It combines data parallelism, over MPI ranks that own disjoint
+  corpus partitions and over OpenMP threads that split each query micro-batch
+  inside a rank, with task parallelism in a four-stage pipeline (encoding, ANN
+  search, top-k merge, BM25 reranking) that overlaps successive micro-batches.
+  A two-phase distributed IVF search keeps the total work and the returned
+  scores identical to the sequential search for every rank count. The
+  repository contains the drivers for the strong- and weak-scaling studies,
+  the roofline probes, the data-parallel encoder replicas and the
+  container-per-rank simulations, the measured results, and the scripts that
+  regenerate the report's figures and tables from those results.
 keywords:
   - high-performance computing
   - MPI
   - OpenMP
+  - hybrid parallelism
+  - task parallelism
   - FAISS
   - approximate nearest neighbour search
   - retrieval-augmented generation
-  - information retrieval
+  - strong scaling
+  - weak scaling
   - BEIR
 license: MIT
 version: 0.2.0
 date-released: '2026-09-03'
 preferred-citation:
-  type: unpublished
-  title: >-
-    Sharded FAISS Retrieval with Hybrid MPI+OpenMP Parallelism:
-    Decomposition, Communication, Aggregation, Mapping, and a Study of
-    Correctness and Measurement Validity
+  type: report
+  title: Sharded FAISS Retrieval for Scalable Retrieval-Augmented Generation
   authors:
     - family-names: Dushime Mudahera
       given-names: Richard
       affiliation: Università degli Studi di Messina
+  institution:
+    name: Università degli Studi di Messina
+    city: Messina
+    country: IT
+  department: >-
+    Department of Mathematics and Computer Sciences, Physical Sciences, and
+    Earth Sciences
   year: 2026
+  month: 10
+  url: >-
+    https://github.com/richarddushime/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation
   notes: >-
-    Course paper, High Performance Computing, Università degli Studi di
-    Messina (supervisor: Prof. Salvatore Distefano). Source: paper/main.tex.
+    Project report, High Performance Computing course (supervisor: Prof.
+    Salvatore Distefano). Source: paper/main.tex.

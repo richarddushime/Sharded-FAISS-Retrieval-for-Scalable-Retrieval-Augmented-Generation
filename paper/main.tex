@@ -9,6 +9,8 @@
 \usepackage{booktabs}
 \usepackage{hyperref}
 \usepackage{url}
+% The repository URL is wider than a column; let URLs also break after hyphens.
+\expandafter\def\expandafter\UrlBreaks\expandafter{\UrlBreaks\do\-}
 \usepackage{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,decorations.pathreplacing,shapes.geometric}
@@ -1019,7 +1021,7 @@ hash partitioning and shard storage, MPI topology with role assignment and rank-
 validation, stage-timing instrumentation), with the benchmark drivers of
 Table~\ref{tab:levels} in \texttt{scripts/}. Parameters are configuration dataclasses set from
 the command line or YAML; Docker and Kubernetes definitions reproduce the multi-rank runs
-without a dedicated cluster.
+without a dedicated cluster. The source code, the measured results are in the project repository~\cite{dushime2026sharded}.
 
 \textbf{Global identifiers.} Each shard index is wrapped in FAISS's \texttt{IndexIDMap2}, so
 shard-local search returns the caller's document identifiers rather than shard-internal row
