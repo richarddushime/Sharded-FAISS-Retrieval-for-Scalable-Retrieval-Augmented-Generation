@@ -797,7 +797,7 @@ deadline (Fig.~\ref{fig:straggler}a).
   bad/.style={->, line width=0.7pt, draw=red!65!black, dashed},
   lab/.style={font=\scriptsize, text=black!70},
 ]
-\foreach \px/\title in {0/{(a) valid: point-to-point}, 4.7/{(b) invalid: \texttt{irecv} vs.\ \texttt{gather}}} {
+\foreach \px/\title in {0/{(a) valid: point-to-point}, 4.7/{(b) invalid: \texttt{improbe} vs.\ \texttt{gather}}} {
   \begin{scope}[xshift=\px cm]
   \node[font=\scriptsize\bfseries] at (1.0,0.82) {\title};
   \foreach \x/\n in {0/rank 0, 1.15/rank 1, 2.3/rank 2} {
@@ -807,21 +807,22 @@ deadline (Fig.~\ref{fig:straggler}a).
   \draw[msg] (0,0) -- (2.3,0);
   \fill[teal!55!black] (1.15,0) circle (1.3pt);
   \node[lab, above] at (0.58,0) {\texttt{Bcast}};
-  \node[lab, anchor=east] at (-0.08,-0.3) {\texttt{irecv} $\times S$};
+  \node[lab, anchor=east] at (-0.08,-0.3) {\texttt{improbe} $\times S$};
   \end{scope}
 }
 % (a) one shard answers before the deadline, one after it
 \fill[teal!22] (1.08,-0.12) rectangle (1.22,-0.75);
 \node[lab, anchor=west] at (1.26,-0.45) {search};
-\draw[msg] (1.15,-0.85) -- node[lab, above, sloped] {\texttt{isend}} (0,-1.05);
+\draw[msg] (1.15,-0.85) -- node[lab, above, sloped] {\texttt{send}$(b,\ell)$} (0,-1.05);
 \fill[teal!22] (2.23,-0.12) rectangle (2.37,-1.9);
 \node[lab, anchor=west] at (2.41,-1.0) {slow};
 \draw[red!65!black, dashed, line width=0.7pt] (-0.45,-1.35) -- (0.35,-1.35);
 \node[lab, anchor=east, text=red!65!black] at (-0.45,-1.35) {deadline};
 \fill[orange!35] (-0.07,-1.55) rectangle (0.07,-1.95);
-\node[lab, anchor=east] at (-0.12,-1.75) {cancel, merge};
-\draw[bad] (2.3,-2.0) -- (0.1,-2.3);
-\node[lab, anchor=north, text=red!65!black] at (1.2,-2.27) {late reply dropped};
+\node[lab, anchor=east] at (-0.12,-1.75) {merge};
+\draw[bad] (2.3,-1.98) -- (0.1,-2.16);
+\node[lab, anchor=north, align=center, text=red!65!black] at (1.2,-2.27)
+  {late reply: received next round,\\dropped by its batch id $b$};
 % (b) shards call the collective while rank 0 only posts point-to-point receives
 \begin{scope}[xshift=4.7cm]
 \fill[teal!22] (1.08,-0.12) rectangle (1.22,-0.7);
@@ -838,9 +839,10 @@ deadline (Fig.~\ref{fig:straggler}a).
   {completes on one host (eager buffering);\\undefined behaviour, free to deadlock};
 \end{scope}
 \end{tikzpicture}}
-\caption{Fan-in on the straggler path. (a) The valid protocol: shards reply with
-\texttt{isend}, the coordinator polls one \texttt{irecv} per shard until a deadline, cancels the
-rest and merges what arrived. (b) The invalid mix analysed in
+\caption{Fan-in on the straggler path. (a) Valid: shards send batch id $b$ and lists $\ell$
+point-to-point; rank~0 polls each with a matched probe until a deadline and merges what
+arrived; late replies are dropped by $b$ in a later round and drained before shutdown. (b) The
+invalid mix analysed in
 Section~\ref{sec:comm-mismatch}: shard-side \texttt{gather} calls have no matching collective
 on rank~0.}
 \label{fig:straggler}
@@ -848,7 +850,7 @@ on rank~0.}
 
 \subsection{Collective/point-to-point consistency on the straggler path}\label{sec:comm-mismatch}
 The straggler path must use point-to-point operations on both sides. If shard ranks called
-\texttt{comm.gather()} while the coordinator drained the round with \texttt{irecv}
+\texttt{comm.gather()} while the coordinator collected the round point-to-point
 (Fig.~\ref{fig:straggler}b), the shard-side collectives would be unmatched, which the MPI
 standard defines as undefined behaviour. On one host the violation need not be observable:
 Open MPI's eager protocol may buffer the small payload, so the invalid program completes and
@@ -1412,7 +1414,8 @@ Section~\ref{sec:results}.}
   independent shard indexes, and no native run combines all three parallelism levels
   (Table~\ref{tab:levels}).
   \item Work is divided statically; BM25 runs on the coordinator with memory growing in $N$;
-  the straggler path has no acknowledgement.
+  the straggler path drops a late reply without telling its shard, and a shard that never
+  replies blocks shutdown.
 \end{itemize}
 
 % =====================================================================
