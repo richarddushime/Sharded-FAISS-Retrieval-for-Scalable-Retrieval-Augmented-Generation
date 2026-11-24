@@ -1078,9 +1078,8 @@ validator that rejects any launch whose rank count does not match the requested 
 Evaluation-only work is excluded: the sweep driver subtracts the exact recall search, and the
 pipeline driver, where that search would run concurrently with encoding, computes recall
 after the timer stops. (ii) One-off initialisation is excluded: the encoder loads its model
-lazily, and a load timed with the first batch raises the measured encode time from 4--6\,ms
-to 20--36\,ms per query, so all drivers encode one batch before timing and the kernel times
-only passes that follow a warm-up. (iii) Speedup is measured against a sequential schedule
+lazily, so all drivers encode one batch before timing, and the kernel times only passes that
+follow a warm-up. (iii) Speedup is measured against a sequential schedule
 rather than inferred from $\sum_i T_{\mathrm{stage},i}/T_\mathrm{wall}$, which counts
 contention-induced stage slow-down as overlap and reports $1.13$--$1.19\times$ where the
 measured speedups are $1.06\times$ and $0.97\times$.

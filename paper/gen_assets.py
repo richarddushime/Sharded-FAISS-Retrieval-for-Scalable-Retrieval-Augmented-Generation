@@ -13,7 +13,7 @@ Outputs:
 Sources:
     results/raw/scaling_<kind>.jsonl     — scripts/run_scaling_sweep.sh strong scaling
     results/raw/shard_sweep_repeated.jsonl — scripts/run_shard_sweep_repeated.sh
-    results/raw/scifact_bench.jsonl, probe_confound.json — confound table
+    results/raw/probe_confound.json        — confound table (with the scifact rows of the shard sweep)
     results/raw/transport_comparison.json, docker/ — scripts/docker_mpi_sim.sh,
                                            scripts/run_scaling_docker.sh
     results/raw/bandwidth_probe.jsonl    — scripts/probe_bandwidth.py
@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import statistics
 import sys
 from pathlib import Path
 
@@ -358,7 +359,7 @@ def write_manifest() -> Path:
         "tables": {
             "encoder_scaling.tex": src("encoder_scaling.jsonl"),
             "pipeline_encoders.tex": src("pipeline_encoders.jsonl"),
-            "probe_confound.tex": srcs("probe_confound.json", "scifact_bench.jsonl"),
+            "probe_confound.tex": srcs("probe_confound.json", "shard_sweep_repeated.jsonl"),
             "transport.tex": src("transport_comparison.json"),
             "corpus_scale.tex": src("shard_sweep_repeated.jsonl"),
             "scaling.tex": srcs(*scaling_files),
@@ -401,8 +402,11 @@ def table_probe_confound() -> Path:
     from sharded_faiss.index.faiss_factory import _effective_nlist
 
     cfg = json.loads((RESULTS / "probe_confound.json").read_text())
-    recall = {r["shards"]: r["mean_recall_at_k"]
-              for r in load_sweep(RESULTS / "scifact_bench.jsonl")}
+    # Recall does not vary between the repeated runs (same indexes and queries), so the
+    # median is the value of every run.
+    sweep = [r for r in load_jsonl(RESULTS / "shard_sweep_repeated.jsonl") if r["corpus"] == "scifact"]
+    recall = {s: statistics.median(r["mean_recall_at_k"] for r in sweep if r["shards"] == s)
+              for s in {r["shards"] for r in sweep}}
 
     lines = []
     for shards in cfg["shard_counts"]:

@@ -28,14 +28,13 @@ CORPUS="data/${DATASET//-/_}.jsonl"
 INDEX_BASE="indexes"
 DATASET_KEY="${DATASET//-/_}"
 RAW="results/raw"
-PROCESSED="results/processed"
 
 step() { printf '\n\033[1m▶ %s\033[0m\n' "$*"; }
 
 step "Environment"
 "$PYTHON" -V
 "$PYTHON" -c "import faiss, numpy; print(f'faiss {faiss.__version__}, numpy {numpy.__version__}')"
-mkdir -p "$RAW" "$PROCESSED"
+mkdir -p "$RAW"
 
 # Offline correctness runs in both tiers; the smoke tier stops after it.
 step "E01/E07 — correctness and rerank behaviour (offline unit tier)"
@@ -117,7 +116,6 @@ cat <<SUMMARY
 
 Full tier complete.
   measurements  $RAW/${DATASET_KEY}_bench.jsonl
-  fitted law    $PROCESSED/${DATASET_KEY}_bench.fit.json
   figures       paper/figures/
 
 E04 (WAN RTT sweep) needs Linux with root for tc/netem and is not run here;

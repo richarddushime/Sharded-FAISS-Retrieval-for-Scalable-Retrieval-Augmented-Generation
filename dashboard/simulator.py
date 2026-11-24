@@ -4,7 +4,7 @@ There is no standing FAISS/MPI service in this project to poll for real
 per-second telemetry -- scripts/run_bench*.py are batch jobs, not a server.
 This module produces a plausible, continuously-updating tick that:
 
-  1. is seeded from real run_bench.py results (results/raw/*_bench.jsonl)
+  1. is seeded from real run_bench.py results (results/raw/shard_sweep_repeated.jsonl)
      when they exist, so the baseline matches something actually measured;
   2. otherwise falls back to the proposal's own target operating region
      (paper/proposal.tex Table 1: recall>=0.92, p99<=50ms, QPS>=5k);

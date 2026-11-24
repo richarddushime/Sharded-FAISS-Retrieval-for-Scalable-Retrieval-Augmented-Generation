@@ -31,7 +31,7 @@
     "trec-covid": {
       "produced_by": "python scripts/ingest_beir.py --dataset trec-covid --out data/trec_covid.jsonl",
       "deterministic": true,
-      "note": "Full corpus, no --max-docs cap. Supersedes the 50,000-document capped sample used for the overlap measurements in results/raw/overlap_runs.json; that slice is reproducible with --max-docs 50000 --shuffle --seed 123 but is not the file checksummed here.",
+      "note": "Full corpus, no --max-docs cap.",
       "files": {
         "data/trec_covid.jsonl": {
           "role": "corpus",

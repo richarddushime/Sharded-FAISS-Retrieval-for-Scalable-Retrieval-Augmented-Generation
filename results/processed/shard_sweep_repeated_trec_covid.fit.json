@@ -1,0 +1,23 @@
+{
+  "alpha": 0.0010517318116806905,
+  "beta": 0.0,
+  "gamma": 8.781764667825573e-05,
+  "r2": 0.989814794858901,
+  "corpus": "trec_covid",
+  "units": "seconds (S/QPS in s, natural log)",
+  "source": "results/raw/shard_sweep_repeated.jsonl",
+  "aggregate": "median QPS over the runs of each shard count",
+  "shards": [
+    1,
+    2,
+    4
+  ],
+  "qps_median": [
+    7662.088415739318,
+    2734.3605377539607,
+    2518.063010339782
+  ],
+  "rtt_ms": [
+    0.0
+  ]
+}

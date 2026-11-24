@@ -21,17 +21,25 @@ steps:
     expect: >-
       median QPS highest at S=1 on both corpora; search time per query (summed over
       shards) rising with S
+  - name: fit the scaling law to the median QPS per corpus and shard count
+    run: python scripts/fit_shard_sweep.py
+    expect: >-
+      beta = 0 (every run has RTT = 0); alpha dominates gamma, because this driver
+      searches the shards in turn and each extra shard adds a search call
 
 outputs:
   - results/raw/shard_sweep_repeated.jsonl
+  - results/processed/shard_sweep_repeated_scifact.fit.json
+  - results/processed/shard_sweep_repeated_trec_covid.fit.json
 
 verify:
   - python paper/gen_assets.py
+  - pytest tests/test_results_integrity.py -q
 
 notes: >-
   Run on macOS with OMP_NUM_THREADS=1 KMP_DUPLICATE_LIB_OK=TRUE and Hugging Face offline
   mode (docs/failures.md). A single-run sweep is not reliable on a heterogeneous laptop:
   one of three trec-covid S=1 runs measured 2.2x lower throughput, and an earlier single
-  run without warm-up (results/raw/trec_covid_bench.jsonl) recorded a 35% gain at S=2
-  that the repeated sweep does not reproduce. S=1 and S=2 shards can be produced from
+  run without warm-up recorded a 35% gain at S=2 that the repeated sweep does not
+  reproduce (withdrawn). S=1 and S=2 shards can be produced from
   the S=4 payloads by re-partitioning vectors.npy without re-embedding.

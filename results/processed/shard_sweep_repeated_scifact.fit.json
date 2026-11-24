@@ -1,0 +1,23 @@
+{
+  "alpha": 0.00033164908041896104,
+  "beta": 0.0,
+  "gamma": -2.465435018166317e-06,
+  "r2": 0.8933041124865585,
+  "corpus": "scifact",
+  "units": "seconds (S/QPS in s, natural log)",
+  "source": "results/raw/shard_sweep_repeated.jsonl",
+  "aggregate": "median QPS over the runs of each shard count",
+  "shards": [
+    1,
+    2,
+    4
+  ],
+  "qps_median": [
+    23039.664399922727,
+    14740.729003662493,
+    7949.652307314644
+  ],
+  "rtt_ms": [
+    0.0
+  ]
+}

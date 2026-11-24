@@ -25,7 +25,7 @@ steps:
 
 outputs:
   - results/raw/wan_rtt.jsonl
-  - results/processed/wan_rtt.fit.json
+  - results/raw/wan_rtt.fit.json
 
 expect: "fitted beta > 0 once all three RTT conditions are present"
 notes: >-

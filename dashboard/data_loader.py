@@ -79,8 +79,8 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def load_bench_rows() -> list[dict[str, Any]]:
-    """BenchResult rows written by scripts/run_bench.py (results/raw/*_bench.jsonl),
-    tagged with their source file.
+    """BenchResult rows written by scripts/run_bench.py: the repeated shard sweep and any
+    local single sweeps (results/raw/*_bench.jsonl), tagged with their source file.
 
     Other files under results/raw measure different quantities (search-only sweeps,
     MPI pipeline schedules, encoder scaling), so they are not mixed in here.
@@ -90,7 +90,9 @@ def load_bench_rows() -> list[dict[str, Any]]:
     if not RAW_DIR.exists():
         return []
     rows: list[dict[str, Any]] = []
-    for path in sorted(RAW_DIR.glob("*_bench.jsonl")):
+    for path in [SHARD_SWEEP_PATH, *sorted(RAW_DIR.glob("*_bench.jsonl"))]:
+        if not path.exists():
+            continue
         for row in _read_jsonl(path):
             row["_source"] = path.name
             rows.append(row)

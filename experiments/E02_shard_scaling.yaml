@@ -1,8 +1,7 @@
 id: E02
 title: Throughput and recall vs. shard count
 claim: >-
-  Recall@10 stays at or above the 0.92 acceptance target as S grows, while QPS
-  follows QPS ~= S / (alpha*log S + beta*RTT + gamma).
+  Recall@10 stays at or above the 0.92 acceptance target as S grows.
 tier: full
 paper_ref: "Section VI-A; Figure 1; Table 1"
 depends_on: [E01]
@@ -19,18 +18,14 @@ steps:
       python scripts/run_bench.py --index-base indexes --dataset scifact
       --shards-list 1,2,4 --merge-threads 4 --use-rerank
       --out results/raw/scifact_bench.jsonl
-    expect: >-
-      per-stage timing table printed; recall@10 >= 0.92 at every S;
-      fitted alpha > 0
+    expect: "per-stage timing table printed; recall@10 >= 0.92 at every S"
 
 outputs:
   - results/raw/scifact_bench.jsonl
-  - results/processed/scifact_bench.fit.json
 
 verify:
   - pytest tests/test_results_integrity.py -q
-  - python paper/gen_assets.py     # Figure 1 and the stage table are drawn from the JSONL above
 
 notes: >-
-  beta is reported as 0.0 here by construction: a local-only sweep spans a single
-  RTT condition, in which beta is collinear with the intercept. See E04.
+  A single run, useful as a quick check. The committed shard sweep and its scaling-law
+  fit come from the repeated, order-alternated sweep of E08.

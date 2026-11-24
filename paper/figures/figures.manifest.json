@@ -195,8 +195,8 @@
     },
     "probe_confound.tex": {
       "sources": {
-        "results/raw/probe_confound.json": "baad146d52d7fe160fc8f1d859082120470842898087e3cbb854e414dc7d8e86",
-        "results/raw/scifact_bench.jsonl": "eb0265a32dc32c8d87d8ad607156bf258a91cc1591f6aea208ed10ced23e6a75"
+        "results/raw/probe_confound.json": "3e88d4174dc9f0dd88c519ddd7265cf153cbe85aa2aaa02a5743d35a0a829e92",
+        "results/raw/shard_sweep_repeated.jsonl": "f80adb43e0df05c9241827e51321b4d80c1d988b7d721e347f2eb67190edc084"
       }
     },
     "scaling.tex": {

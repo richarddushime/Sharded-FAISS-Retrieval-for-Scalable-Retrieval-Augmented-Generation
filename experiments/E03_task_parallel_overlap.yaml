@@ -28,5 +28,4 @@ notes: >-
   Both schedules call the same stage functions; the encoder is warmed up before the
   timer starts and recall is computed after it stops. The overlap estimate
   sum(stage)/wall is recorded but is not a speedup: overlapped stages slow each other
-  down and the inflated stage times enter the numerator. Superseded measurements are
-  kept in results/raw/overlap_runs.json with a note.
+  down and the inflated stage times enter the numerator.

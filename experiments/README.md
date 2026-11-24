@@ -11,20 +11,8 @@ outputs under `results/`, and — the check that earns the suite its place — e
 referenced script actually exists. A manifest that points at a deleted script is
 worse than no manifest, because it looks like a reproduction path.
 
-## Index
-
-| Spec | Claim | Tier |
-|---|---|---|
-| [E01](E01_correctness.yaml) | Sharding is lossless | smoke |
-| [E02](E02_shard_scaling.yaml) | Recall and throughput vs. shard count | full |
-| [E03](E03_task_parallel_overlap.yaml) | Task-parallel pipeline speedup vs. sequential | full |
-| [E04](E04_wan_rtt.yaml) | Network RTT sensitivity (recovering β) | full |
-| [E05](E05_straggler_timeout.yaml) | Straggler timeout: tail latency vs. recall | full |
-| [E06](E06_index_ablation.yaml) | Index-family ablation | full |
-| [E07](E07_rerank_ablation.yaml) | BM25 rerank ablation | smoke |
-| [E08](E08_corpus_scale.yaml) | Shard sweep at two corpus scales | full |
-| [E09](E09_strong_scaling.yaml) | Strong scaling: pure OpenMP, pure MPI, hybrid | full |
-| [E10](E10_memory_bandwidth.yaml) | Aggregate memory bandwidth of one machine | full |
+The list of specs, with the claim each one tests and how to check it, is the claims table in
+[ARTIFACT.md](../ARTIFACT.md#claims).
 
 ## Tiers
 
@@ -70,5 +58,4 @@ notes:       caveats, limitations, things a reader would otherwise misread
    phrase it that way, it is a demo, not an experiment.
 3. Point `outputs` at `results/raw/`, never at a scratch path.
 4. Run `pytest tests/test_experiment_specs.py` before committing.
-5. Add the row to the table above and to the claims table in
-   [ARTIFACT.md](../ARTIFACT.md).
+5. Add a row to the claims table in [ARTIFACT.md](../ARTIFACT.md#claims).

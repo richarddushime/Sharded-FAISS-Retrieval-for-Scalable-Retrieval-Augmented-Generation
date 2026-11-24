@@ -1,9 +1,8 @@
 # Limits of a single machine
 
-Every performance result in the report was measured on one laptop. This document
-lists, with measurements, the resources that the MPI ranks and threads share there,
-what each one prevents, and what was and was not achievable. The report's section
-"Limits of a Single Machine" is the condensed version.
+Every performance result was measured on one laptop. This document lists the resources the
+MPI ranks and threads share there, with measurements, and what each one prevents. The
+report's section "Limits of a Single Machine" is the condensed version.
 
 **Machine.** Apple M4: 10 CPU cores (4 performance "P" + 6 efficiency "E"), an
 integrated GPU, 16 GB unified memory (nominally 120 GB/s), macOS (Darwin 25.6.0),
@@ -16,7 +15,7 @@ An interactive desktop (including the IDE) ran during all measurements.
 |---|---|---|---|
 | L1 | One memory system | 64 GB/s from 1 process, 73 GB/s from 2-4, 111 GB/s peak | Scaling of bandwidth-bound kernels (IVF-Flat, Flat) beyond ~2.4x; any benefit of MPI over OpenMP |
 | L2 | Heterogeneous, unpinnable cores | Every speedup curve changes slope at p = 5 | Efficiency near 1 beyond 4 workers; reproducible single runs |
-| L3 | One GPU for the dominant stage | Encoder 4-6 ms/query on the GPU, 89% of query time | End-to-end speedup above ~1.1x |
+| L3 | One GPU for the dominant stage | Encoder 4-6 ms/query on the GPU, 89% of query time | Pipeline speedup above 1.12x without encoder replicas; with two CPU replicas 1.39x |
 | L4 | Two OpenMP runtimes (torch + FAISS) | Livelock / SIGSEGV with > 1 thread | Multi-threaded FAISS in any process that also encodes |
 | L5 | Busy-polling MPI ranks | Pipelined MPI run 0.97x of sequential | Overlap gains when idle ranks share cores with the coordinator |
 | L6 | 16 GB memory | Full trec-covid build swapped heavily (failures.md F5) | Corpora beyond 171,332 documents |
@@ -76,9 +75,11 @@ scheduler decides which threads run on P- and E-cores. Work is divided staticall
   and outside OpenMP's control; the scaling kernel disables it
   (`faiss.cvar.distance_compute_blas_threshold`).
 
-With one GPU there is no second encoder to run in parallel, so the pipeline is bounded
-at sum(stages)/max(stage) = 1.12x and Amdahl's law bounds any CPU parallelisation at
-1/(0.89 + 0.11/s) <= 1.12x. Measured: 1.06x standalone.
+With the GPU as the only encoder, the pipeline is bounded at sum(stages)/max(stage) = 1.12x
+and Amdahl's law bounds any parallelisation of the other stages at 1/(0.89 + 0.11/s) <= 1.12x.
+Measured: 1.06x standalone. Replicating the encoder on two CPU ranks
+(`run_bench_mpi.py --encoder-ranks 2`) removes that bound: 158 to 220 QPS, 1.39x the
+sequential schedule, with p99 rising from 8.7 to 21.5 ms (`results/raw/pipeline_encoders.jsonl`).
 
 ## L4 — Two OpenMP runtimes in one process
 
@@ -111,16 +112,6 @@ mostly at p = 10 where no core is idle: the bandwidth probe drops from 111 GB/s 
 processes to 90 GB/s at 10, and the p = 10 error bars in the speedup figure are the
 widest.
 
-## What was tested here
-
-- Correctness of the parallel search at every p: the two-phase kernel returns the same
-  score lists as the sequential IVF search for all 3,840 queries (IVF-Flat, IVF-SQ8).
-- Strong scaling of the retrieval kernel, 1-10 processing elements, pure OpenMP, pure
-  MPI and hybrid MPI+OpenMP, for three index types, 5 timed passes each.
-- Pipeline speedup against a sequential run of the same stages, standalone and MPI.
-- The machine's aggregate memory bandwidth versus process count.
-- A repeated two-corpus shard sweep.
-
 ## What is not achievable on one machine
 
 1. **Multi-node scaling**, where each MPI rank gets its own memory bandwidth and
@@ -128,38 +119,18 @@ widest.
    kernels.
 2. **Network communication costs** (latency, bandwidth, the RTT term of the scaling
    model) on a real interconnect.
-3. **An end-to-end speedup well above 1.1x**, which needs several encoders running in
-   parallel (several GPUs or nodes).
+3. **Encoder replicas that do not compete with the search.** Two CPU replicas raise
+   throughput 1.39x, below their isolated 1.61x, because they share cores with the shard
+   ranks; a GPU per node would remove that contention.
 
 All three need a multi-node cluster partition, ideally with a GPU per node. The drivers
 already run unchanged under `mpirun` across hosts.
 
 ## Reproducing
 
-```bash
-# Strong scaling (writes results/raw/scaling_<kind>.jsonl; ~1-5 min per kind)
-bash scripts/run_scaling_sweep.sh ivf_flat 3840
-bash scripts/run_scaling_sweep.sh ivf_sq8 3840
-bash scripts/run_scaling_sweep.sh flat 480
-
-# Memory bandwidth vs processes
-for r in 1 2 3 4 5 6 8 10; do
-  KMP_DUPLICATE_LIB_OK=TRUE mpirun --bind-to none -np $r \
-    .venv/bin/python scripts/probe_bandwidth.py results/raw/bandwidth_probe.jsonl
-done
-
-# Pipeline speedup (sequential vs pipelined, standalone and MPI)
-bash scripts/run_pipeline_speedup.sh indexes/scifact/s4 4 400 3
-
-# Repeated shard sweep, both corpora
-bash scripts/run_shard_sweep_repeated.sh 3
-
-make figures   # regenerates every figure and table from results/raw/
-```
-
-The strong-scaling sweep needs `indexes/trec_covid/s1` (vectors and ids); it trains its
-own quantizers and caches per-rank shards under `indexes/trec_covid_scaling/` (about
-4.6 GB, regenerable).
+Commands and expected outcomes are in [experiments/](../experiments/): E09 (strong scaling),
+E10 (memory bandwidth), E03 (pipeline speedup), E08 (shard sweep). `make figures` regenerates
+every figure and table from `results/raw/`.
 
 ## Container-per-rank simulation (Docker)
 
