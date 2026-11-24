@@ -1,8 +1,9 @@
-"""Reads real artifacts already on disk: results/*.jsonl (BenchResult rows written
-by scripts/run_bench.py) and indexes/*/shard_*/ (built FAISS shards), so the
-dashboard's historical charts show measured numbers rather than invented ones.
+"""Reads real artifacts already on disk: results/raw/*.jsonl (benchmark rows),
+results/processed/*.fit.json (scaling-law fits) and indexes/*/s*/shard_*/ (built
+FAISS shards), so the dashboard's historical charts show measured numbers rather
+than invented ones.
 
-Both are optional — a fresh checkout with no benchmark run yet returns empty
+All are optional — a fresh checkout with no benchmark run yet returns empty
 history and zero footprint rather than erroring.
 """
 from __future__ import annotations
@@ -13,6 +14,11 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = REPO_ROOT / "results"
+RAW_DIR = RESULTS_DIR / "raw"
+PROCESSED_DIR = RESULTS_DIR / "processed"
+# docs/DATA.md names this file as the canonical shard sweep: both corpora, three
+# order-alternated repetitions, one measurement method throughout.
+SHARD_SWEEP_PATH = RAW_DIR / "shard_sweep_repeated.jsonl"
 INDEXES_DIR = REPO_ROOT / "indexes"
 DATA_DIR = REPO_ROOT / "data"
 
@@ -55,36 +61,78 @@ def describe_corpora() -> list[dict[str, Any]]:
     return out
 
 
-def load_history() -> list[dict[str, Any]]:
-    """All BenchResult rows from every results/*.jsonl, tagged with source file.
-
-    Older result files may predate fields added later (eval_overhead_ms_avg,
-    rtt_ms, per-stage *_ms_avg) — missing fields are left out rather than
-    faked, and the frontend treats them as "not available in this run".
-    """
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    """Rows of one JSONL file; blank and malformed lines are skipped."""
     rows: list[dict[str, Any]] = []
-    if not RESULTS_DIR.exists():
-        return rows
-    for path in sorted(RESULTS_DIR.glob("*.jsonl")):
-        with path.open(encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                row["_source"] = path.name
+    with path.open(encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict):
                 rows.append(row)
     return rows
 
 
+def load_bench_rows() -> list[dict[str, Any]]:
+    """BenchResult rows written by scripts/run_bench.py (results/raw/*_bench.jsonl),
+    tagged with their source file.
+
+    Other files under results/raw measure different quantities (search-only sweeps,
+    MPI pipeline schedules, encoder scaling), so they are not mixed in here.
+    Older rows may predate fields added later (eval_overhead_ms_avg, rtt_ms,
+    per-stage *_ms_avg) — missing fields are left out rather than faked.
+    """
+    if not RAW_DIR.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for path in sorted(RAW_DIR.glob("*_bench.jsonl")):
+        for row in _read_jsonl(path):
+            row["_source"] = path.name
+            rows.append(row)
+    return rows
+
+
+def load_shard_sweep() -> list[dict[str, Any]]:
+    """Throughput and recall per (corpus, shard count) from the repeated shard sweep,
+    with the min/max across repetitions so run-to-run noise stays visible.
+    """
+    if not SHARD_SWEEP_PATH.exists():
+        return []
+    groups: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for row in _read_jsonl(SHARD_SWEEP_PATH):
+        if row.get("qps") is None or row.get("shards") is None:
+            continue
+        key = (str(row.get("corpus", "unknown")), int(row["shards"]))
+        groups.setdefault(key, []).append(row)
+    out: list[dict[str, Any]] = []
+    for (corpus, shards), rows in sorted(groups.items()):
+        qps = [float(r["qps"]) for r in rows]
+        recalls = [float(r["mean_recall_at_k"]) for r in rows if "mean_recall_at_k" in r]
+        out.append(
+            {
+                "corpus": corpus,
+                "shards": shards,
+                "qps_mean": sum(qps) / len(qps),
+                "qps_min": min(qps),
+                "qps_max": max(qps),
+                "reps": len(rows),
+                "recall_mean": sum(recalls) / len(recalls) if recalls else None,
+            }
+        )
+    return out
+
+
 def load_scaling_fit() -> dict[str, float]:
-    """Most recently modified *.fit.json, normalised to alpha/beta/gamma keys."""
-    if not RESULTS_DIR.exists():
+    """Most recently modified results/processed/*.fit.json, normalised to
+    alpha/beta/gamma keys."""
+    if not PROCESSED_DIR.exists():
         return {}
-    fits = sorted(RESULTS_DIR.glob("*.fit.json"), key=lambda p: p.stat().st_mtime)
+    fits = sorted(PROCESSED_DIR.glob("*.fit.json"), key=lambda p: p.stat().st_mtime)
     if not fits:
         return {}
     try:
@@ -134,3 +182,16 @@ def estimate_memory_footprint_mb() -> list[dict[str, Any]]:
                     }
                 )
     return out
+
+
+def unbuilt_index_datasets() -> list[str]:
+    """Datasets with shard folders under indexes/<name>/s*/ but no faiss.index in any
+    of them (e.g. only ids.npy kept), which estimate_memory_footprint_mb() leaves out.
+    """
+    if not INDEXES_DIR.exists():
+        return []
+    return [
+        d.name
+        for d in sorted(p for p in INDEXES_DIR.iterdir() if p.is_dir())
+        if any(d.glob("s*/shard_*")) and not any(d.glob("s*/shard_*/faiss.index"))
+    ]

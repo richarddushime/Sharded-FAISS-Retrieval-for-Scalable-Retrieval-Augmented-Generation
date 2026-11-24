@@ -197,13 +197,19 @@ each own one shard and do local search only.
 4. `comm.gather(batch_results, root=0)`
 5. coordinator pushes results onto the merge queue
 
-**Straggler path** (`timeout_s > 0`) uses point-to-point operations *exclusively*: shards
-`isend`, the coordinator posts one `irecv` per shard and polls with a deadline, cancelling
-outstanding requests and merging whatever arrived.
+**Straggler path** (`timeout_s > 0`) uses point-to-point operations *exclusively*: each shard
+sends `(batch id, candidate lists)` on one fixed tag (`_send_reply`); the coordinator polls each
+shard with a matched probe (`comm.improbe` + `Message.recv`) until the deadline and merges
+whatever arrived (`_gather_with_timeout`). Because one rank's messages on one tag arrive in
+send order, a reply that missed its deadline is received in a later round, recognised by its
+batch id and dropped; `_drain_late_replies` collects any still owed before the stop broadcast,
+so no shard is left blocked in its send. Matched probes also size each receive from the
+message, where mpi4py's `irecv` uses a fixed 32 KiB buffer that a 64-query micro-batch at
+`M = 50` already exceeds.
 
 The two paths must not be mixed. Every rank in a communicator must issue the same sequence of
 collective calls, so a shard calling `comm.gather()` while the coordinator drains the round
-with `irecv` leaves the shard-side collective unmatched — undefined behaviour under the MPI
+point-to-point leaves the shard-side collective unmatched — undefined behaviour under the MPI
 standard. Under a single-host transport this produces **no observable symptom**: Open MPI's
 eager protocol may buffer the small payload without requiring the receiver to synchronise, so
 the invalid program runs to completion and returns results of the expected shape. That is not
@@ -440,10 +446,10 @@ lower bound on true FAISS cost.
    stage scales with `N/S`, so at large `N` the reranker — not the FAISS shards — becomes the
    binding memory constraint. Fix: distribute text to shards and score local candidates before
    the gather. The build also loads every shard's `meta.jsonl` sequentially.
-2. **The straggler timeout has no acknowledgement path.** On a cutoff the shard's `isend` is
-   never matched — the coordinator cancelled its `irecv` — so the message is abandoned to
-   whatever buffering the implementation provides. Benign on shared memory; not over a
-   network, where a proper ACK handshake is needed so shards learn their result was dropped.
+2. **The straggler timeout has no acknowledgement path.** A late reply is received and
+   dropped in a later round, but the shard is never told, so it cannot skip work the
+   coordinator will discard. A shard that never replies (a crashed process) blocks the final
+   drain before shutdown; surviving that needs MPI fault tolerance.
 
 **Experimental**
 

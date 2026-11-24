@@ -200,27 +200,33 @@ This is also intra-node task parallelism: the merge threads are doing heap sort 
 
 The tail latency problem in distributed search is well-known. If one shard is slow — network jitter, CPU contention, GC pause — the coordinator blocks waiting, and p99 latency explodes. A wait-all policy minimises recall but maximises tail latency vulnerability.
 
-We implement a timeout mode using MPI point-to-point non-blocking communication. Shard ranks use `isend` (non-blocking send that completes once data is buffered in MPI's send layer), and the coordinator uses `irecv` with a polling loop and a hard deadline:
+We implement a timeout mode using MPI point-to-point communication. Each shard sends its batch id together with its candidate lists, always on the same tag, and the coordinator polls every shard with a matched probe until a hard deadline:
 
 ```python
-def gather_with_timeout(comm, shard_ranks, tag, timeout_s):
-    reqs = {rank: comm.irecv(source=rank, tag=tag) for rank in shard_ranks}
-    results = {}
+def gather_with_timeout(comm, shard_ranks, batch_id, timeout_s, owed):
+    results, waiting = {}, set(shard_ranks)
     deadline = time.perf_counter() + timeout_s
+    while waiting and time.perf_counter() < deadline:
+        for rank in list(waiting):
+            msg = comm.improbe(source=rank, tag=REPLY_TAG)
+            if msg is None:
+                continue
+            reply_batch, data = msg.recv()
+            if reply_batch == batch_id:
+                results[rank] = data
+                waiting.discard(rank)
+            else:
+                owed[rank] -= 1      # a late reply from an earlier round: drop it
 
-    while reqs and time.perf_counter() < deadline:
-        completed = [r for r, req in reqs.items() if req.test()[0]]
-        for rank in completed:
-            results[rank] = reqs.pop(rank)  # .test() returns (done, data)
-
-    for rank, req in reqs.items():
-        req.cancel()
-        results[rank] = None  # straggler: excluded from merge
-
+    for rank in waiting:
+        results[rank] = None         # straggler: excluded from this round's merge
+        owed[rank] += 1
     return results
 ```
 
-This lets you trade recall for tail latency: setting `--timeout-s 0.05` accepts a small recall drop (stragglers' candidates are lost) in exchange for guaranteeing p99 ≤ 50 ms regardless of shard health. The relationship can be plotted as a recall@k vs p99 frontier — a key experiment for the final report.
+Three details matter. MPI delivers one rank's messages on one tag in send order, so a late reply always arrives before that shard's next one and can be recognised by its batch id. Matched probes leave nothing pending to cancel and size each receive from the message (mpi4py's `irecv` uses a fixed 32 KiB buffer, which a 64-query batch already exceeds). And the replies still `owed` are received before the stop broadcast; otherwise a late shard would sit blocked in its send and never reach shutdown.
+
+This lets you trade recall for tail latency: setting `--timeout-s 0.05` accepts a small recall drop (stragglers' candidates are lost) in exchange for capping each round's wait for the shards at 50 ms, however slow a shard becomes. End-to-end latency still adds encoding, merge and rerank on top of that wait. The relationship can be plotted as a recall@k vs p99 frontier — a key experiment for the final report.
 
 ---
 

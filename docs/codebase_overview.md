@@ -235,10 +235,11 @@ run_bench_mpi.py        — 4-stage pipeline benchmark (two modes):
   Standalone mode         3-thread pipeline: Enc Thread-1 | Srch Thread-2 | Merg Thread-3
                           straggler timeout via concurrent.futures.wait
   MPI mode (mpirun)       coordinator: 3-thread pipeline (Enc + MPI main + Merger)
-                          shard ranks: batch_search_topk (OMP) + gather, or isend-only
+                          shard ranks: batch_search_topk (OMP) + gather, or send-only
                           when --timeout-s > 0 (no comm.gather() call on that path —
-                          the coordinator drains it with irecv/.test()/.cancel() instead;
-                          mixing the two would be a mismatched collective call count)
+                          the coordinator polls improbe until a deadline instead and
+                          drops late replies by batch id; mixing the two would be a
+                          mismatched collective call count)
                           reports eval_overhead_ms (recall-eval time, excluded from QPS)
 
 run_bench.py            — multi-shard sweep with per-stage timing table and scaling law fit

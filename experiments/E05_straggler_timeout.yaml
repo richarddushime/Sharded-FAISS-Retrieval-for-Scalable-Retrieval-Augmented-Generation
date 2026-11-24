@@ -24,8 +24,10 @@ outputs:
   - results/raw/timeout_sweep.jsonl
 
 notes: >-
-  The timeout path uses non-blocking irecv/isend exclusively and never mixes with
+  The timeout path uses point-to-point messages exclusively (shards send, the
+  coordinator polls with matched probes until the deadline) and never mixes with
   the collective gather used on the wait-all path — mismatched collective call
-  counts across ranks are undefined behaviour in the MPI standard. A real WAN
-  deployment additionally needs an ACK handshake so a cancelled shard learns its
-  result was discarded; that is not implemented.
+  counts across ranks are undefined behaviour in the MPI standard. Late replies
+  are received in a later round and dropped by batch id. A shard is not told its
+  reply was dropped, and a shard that never replies blocks shutdown; neither is
+  handled.

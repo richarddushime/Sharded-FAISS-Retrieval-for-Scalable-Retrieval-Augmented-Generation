@@ -141,9 +141,9 @@ that does not:
   offline build materialises the whole corpus in memory (`docs/failures.md`).
 - **QPS is measured against a warm, in-process pipeline**, not a served endpoint
   with connection handling or admission control.
-- **The straggler-timeout path is correct for shared-memory MPI only.** A
-  cancelled shard is never told its result was dropped; a real WAN deployment
-  needs an ACK handshake that is not implemented (E05).
+- **The straggler-timeout path does not handle failed shards.** Late replies are
+  received and dropped by batch id, but a shard is never told its result was
+  dropped, and a shard that never replies blocks shutdown (E05).
 - **The dashboard's live telemetry is simulated.** There is no standing service
   to poll; only its shard-footprint and QPS-vs-shards panels read real data. The
   UI labels every simulated chart. See `dashboard/README.md`.

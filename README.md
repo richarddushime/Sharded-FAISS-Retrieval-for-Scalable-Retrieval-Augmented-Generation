@@ -15,7 +15,7 @@ Horizontally sharded FAISS-based vector retrieval for RAG, implementing all four
 ```bash
 make setup     # create .venv and install with dev extras
 make smoke     # verify everything offline — under a minute, no downloads
-make full      # re-measure on this machine (downloads a BEIR corpus)
+make full      # re-measure on hosting machine (downloads a BEIR corpus)
 ```
 
 **Evaluating this as a research artifact?** Start with
@@ -23,7 +23,7 @@ make full      # re-measure on this machine (downloads a BEIR corpus)
 limitations. Supporting documents: [experiments/](experiments/) (one spec per
 claim), [docs/DATA.md](docs/DATA.md) (corpus provenance and checksums),
 [tests/](tests/) (the offline verification tier), [paper/](paper/) (LaTeX
-sources and generated figures).
+sources and figures).
 
 ## Parallelism Axes
 
@@ -157,10 +157,10 @@ docker/Dockerfile, docker-compose.yml, k8s/ — deployment
 
 ```bash
 make setup                  # venv + editable install with dev extras
-make smoke                  # verify offline (no downloads) — do this first
+make smoke                  # verify offline (no downloads)
 ```
 
-Equivalent by hand:
+Equivalent:
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
@@ -360,7 +360,7 @@ it falls back to the 2-parameter local fit and reports β=0.
 ## Key Design Decisions
 
 - **BM25 vs ANN**: Stage 4 (BM25) is the "algorithmically distinct task" required for true task parallelism. ANN uses dense float32 cosine distance; BM25 uses sparse term-frequency/inverse-document-frequency weights over token bags — completely different data structures, numerical operations, and memory access patterns.
-- **Non-blocking straggler timeout**: uses MPI `irecv`/`isend` point-to-point only — never mixed with the collective `comm.gather()` used on the no-timeout path, since a rank calling a collective while another only does point-to-point is a mismatched call count (undefined behavior in the MPI standard, and invisible under a single-host transport, which buffers the unmatched payload rather than deadlocking). Coordinator polls with `Request.test()` until deadline, then cancels. Correct for shared-memory MPI; a real WAN deployment still needs an ACK handshake so a cancelled shard learns its result was dropped.
+- **Non-blocking straggler timeout**: uses MPI point-to-point messages only — never mixed with the collective `comm.gather()` used on the no-timeout path, since a rank calling a collective while another only does point-to-point is a mismatched call count (undefined behavior in the MPI standard, and invisible under a single-host transport, which buffers the unmatched payload rather than deadlocking). Shards send `(batch id, candidate lists)` on one tag; the coordinator polls each shard with a matched probe (`improbe`) until the deadline. A late reply is received in a later round and dropped by its batch id, and replies still owed are drained before shutdown, so no shard stays blocked. Not handled: a shard is not told its reply was dropped, and a shard that never replies (crashed) blocks shutdown.
 - **Parallel merge**: `parallel_merge_topk` reduces merge complexity from `O(S·M log k)` to `O((S/T)·M log k + T log k)` using `ThreadPoolExecutor`.
 - **FAISS batch search**: `batch_search_topk(index, q_matrix, k)` passes `(nq, d)` to FAISS which uses its internal OpenMP pool — intra-node data parallelism across queries within one shard.
 

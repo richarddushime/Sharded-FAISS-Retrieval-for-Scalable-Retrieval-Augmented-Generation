@@ -33,12 +33,16 @@ MPI protocol per micro-batch
             collective sequence, and the shard loops end
 
 Straggler timeout (--timeout-s > 0)
-  Shards reply with isend; the coordinator polls one irecv per shard until the
-  deadline and cancels the rest, so a late shard's candidates are missing from the
-  merge. Both sides must stay point-to-point: a shard-side gather() would have no
-  matching collective on rank 0, which MPI leaves undefined (it can complete under
-  eager buffering on one host and deadlock elsewhere). There is no acknowledgement
-  handshake, which is adequate on one host; a wide-area deployment would need one.
+  Shards send (batch id, candidate lists) on one fixed tag; the coordinator polls
+  each shard with a matched probe until the deadline, so a late shard's candidates
+  are missing from that batch's merge. The late reply is still received in a later
+  batch, recognised by its batch id and dropped, and replies still owed at the end
+  are drained before the stop signal: a shard blocked in its send would otherwise
+  never reach the final gather. Both sides must stay point-to-point: a shard-side
+  gather() would have no matching collective on rank 0, which MPI leaves undefined
+  (it can complete under eager buffering on one host and deadlock elsewhere). A
+  shard that never replies (a crashed process) still blocks the final drain;
+  surviving one would need MPI fault tolerance.
 
 Replicated encoders (--encoder-ranks E > 0, pipelined only)
   World ranks S+1..S+E encode on the CPU. _encoder_owner() assigns each batch
@@ -87,6 +91,11 @@ def _load_query_texts(index_root: Path, shard_0_dir: Path, n: int, seed: int) ->
 
 
 _START_TAG = 32000  # above any batch id used as a tag for encoded vectors
+# Shard replies under --timeout-s. One tag for every batch keeps each shard's replies
+# in send order (MPI does not reorder messages from one rank on one tag), so a late
+# reply is always received before that shard's next one; the batch id travels in the
+# message instead of the tag.
+_REPLY_TAG = 1
 
 
 def _encoder_owner(bid: int, gpu_share: float, first_rank: int, replicas: int) -> int | None:
@@ -107,33 +116,52 @@ def _batched(lst: list, size: int):
 
 
 
-def _gather_with_timeout(comm, shard_ranks: list[int], tag: int, timeout_s: float):
-    """
-    Non-blocking gather: start irecv for each shard, poll with .test() until
-    deadline, cancel stragglers.  Shard ranks must use isend (non-blocking).
-    Returns dict {rank: result | None}.
-    """
-    reqs = {rank: comm.irecv(source=rank, tag=tag) for rank in shard_ranks}
-    results: dict[int, object] = {}
-    deadline = time.perf_counter() + timeout_s
+def _send_reply(comm, coordinator: int, batch_id: int, batch_results) -> None:
+    """Shard side of _gather_with_timeout(): returns once rank 0 has the data or MPI
+    has buffered it."""
+    comm.send((batch_id, batch_results), dest=coordinator, tag=_REPLY_TAG)
 
-    while reqs and time.perf_counter() < deadline:
-        done_ranks = []
-        for rank, req in reqs.items():
-            completed, data = req.test()
-            if completed:
+
+def _gather_with_timeout(comm, shard_ranks: list[int], batch_id: int, timeout_s: float,
+                         owed: dict[int, int]) -> dict[int, object]:
+    """Collect batch_id's replies until the deadline; {rank: candidate lists | None}.
+
+    Matched probes (improbe + Message.recv) replace irecv: nothing is left pending to
+    cancel, and each receive is sized from the message, where mpi4py's irecv uses a
+    fixed 32 KiB buffer that a micro-batch of 64 queries at m = 50 already exceeds.
+    owed[rank] counts that shard's replies that missed their deadline and have not
+    been received yet; they arrive ahead of its current reply and are dropped here.
+    """
+    results: dict[int, object] = {}
+    waiting = set(shard_ranks)
+    deadline = time.perf_counter() + timeout_s
+    while waiting and time.perf_counter() < deadline:
+        for rank in list(waiting):
+            msg = comm.improbe(source=rank, tag=_REPLY_TAG)
+            if msg is None:
+                continue
+            reply_batch, data = msg.recv()
+            if reply_batch == batch_id:
                 results[rank] = data
-                done_ranks.append(rank)
-        for r in done_ranks:
-            del reqs[r]
-        if reqs:
+                waiting.discard(rank)
+            else:
+                owed[rank] -= 1
+        if waiting:
             time.sleep(1e-5)
 
-    for rank, req in reqs.items():
-        req.cancel()
-        results[rank] = None  # straggler excluded from merge
-
+    for rank in waiting:
+        results[rank] = None  # straggler excluded from this batch's merge
+        owed[rank] += 1
     return results
+
+
+def _drain_late_replies(comm, owed: dict[int, int]) -> None:
+    """Receive and drop every reply that missed its deadline, so that no shard is
+    left blocked in _send_reply() when the stop signal is broadcast."""
+    for rank, count in owed.items():
+        for _ in range(count):
+            comm.recv(source=rank, tag=_REPLY_TAG)
+        owed[rank] = 0
 
 
 def _report(
@@ -358,6 +386,7 @@ def _run_mpi_coordinator(
 
     batches = list(_batched(query_texts, args.mpi_batch))
     shard_ranks = list(range(1, topo.shard_count + 1))
+    late_replies_owed = dict.fromkeys(shard_ranks, 0)
 
     # Shard ranks wait in their first bcast meanwhile; see _run_standalone for why
     # the model load must stay outside the timed window.
@@ -389,7 +418,8 @@ def _run_mpi_coordinator(
 
         t_gather0 = time.perf_counter()
         if args.timeout_s > 0:
-            raw = _gather_with_timeout(comm, shard_ranks, batch_id % 997, args.timeout_s)
+            raw = _gather_with_timeout(comm, shard_ranks, batch_id, args.timeout_s,
+                                       late_replies_owed)
             gathered_list = [raw.get(r) for r in shard_ranks]
         else:
             gathered_list = comm.gather(None, root=topo.coordinator_rank)[1:]
@@ -464,6 +494,7 @@ def _run_mpi_coordinator(
         merg_thread.join()
     ps.wall_s = time.perf_counter() - t_wall_start
 
+    _drain_late_replies(comm, late_replies_owed)
     # nq = 0 tells the shard ranks to leave their loop; they answer with one
     # final gather so every rank issues the same collective sequence.
     comm.bcast(0, root=topo.coordinator_rank)
@@ -503,8 +534,8 @@ def _run_mpi_shard(
     comm, topo: MpiTopology, args: argparse.Namespace, shard_index
 ) -> None:
     """Shard rank loop: receive each micro-batch, search it with one batched FAISS call,
-    and return the candidate lists by gather(), or by isend when the straggler timeout
-    is enabled. nq == 0 ends the loop."""
+    and return the candidate lists by gather(), or by _send_reply() when the straggler
+    timeout is enabled. nq == 0 ends the loop."""
     if args.omp_threads > 0:
         set_faiss_threads(args.omp_threads)
 
@@ -525,12 +556,9 @@ def _run_mpi_shard(
         ]
 
         if args.timeout_s > 0:
-            # The coordinator drains this round with _gather_with_timeout(), so the reply
-            # must be point-to-point: a gather() here would have no matching collective
-            # on rank 0 (see the module docstring). The tag must match round_trip().
-            tag = batch_id % 997
-            req = comm.isend(batch_results, dest=topo.coordinator_rank, tag=tag)
-            req.wait()
+            # Point-to-point, because rank 0 collects this round with
+            # _gather_with_timeout(), not a collective (see the module docstring).
+            _send_reply(comm, topo.coordinator_rank, batch_id, batch_results)
         else:
             comm.gather(batch_results, root=topo.coordinator_rank)
 
