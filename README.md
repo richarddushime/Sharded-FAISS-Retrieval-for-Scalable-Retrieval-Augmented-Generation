@@ -1,6 +1,5 @@
 # Sharded FAISS Retrieval for Scalable Retrieval-Augmented Generation
 
-[![CI](https://github.com/richarddushime/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/actions/workflows/ci.yml/badge.svg)](https://github.com/richarddushime/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
@@ -48,14 +47,12 @@ Strong scaling of the retrieval kernel on trec-covid (N = 171,332), one Apple M4
 | Document | Read it for |
 |---|---|
 | [ARTIFACT.md](ARTIFACT.md) | Claims, how to check each one, limitations |
-| [docs/implementation.md](docs/implementation.md) | How the code works: parallelism, modules, MPI protocol, scaling kernel |
 | [docs/DATA.md](docs/DATA.md) | Corpora, checksums, and what each results file holds |
 | [docs/single_machine_limits.md](docs/single_machine_limits.md) | Measured limits of one machine |
 | [docs/failures.md](docs/failures.md) | Build and runtime problems and their fixes |
-| [docs/multi_node_scaling.md](docs/multi_node_scaling.md) | Plan for the multi-node runs (not yet measured) |
 | [experiments/](experiments/), [tests/](tests/) | One spec per claim; the offline test tier |
 | [paper/](paper/) | The report (`make paper`) |
-| [Articles/medium_article.md](Articles/medium_article.md) | A stage-by-stage explainer with figures |
+| [Articles/](Articles/) | The project article for Medium and Substack, and the script that draws its figures |
 | [dashboard/](dashboard/), [profiling/](profiling/) | Observability UI; cProfile analysis |
 
 ## Running it
