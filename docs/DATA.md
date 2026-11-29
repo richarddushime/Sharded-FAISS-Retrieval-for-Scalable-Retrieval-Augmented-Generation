@@ -38,7 +38,10 @@ newer BEIR release, a different sample, or a truncated download.
 `indexes/<dataset>/s<S>/` holds `build_config.json` and one `shard_NNNN/` per shard with
 `vectors.npy`, `ids.npy`, `meta.jsonl`, `faiss.index` and `index_config.json`. Embeddings are
 `sentence-transformers/all-MiniLM-L6-v2` (384-d, normalised, so inner product = cosine),
-cached under `.cache/huggingface`. Documents go to shard `id mod S`.
+cached under `.cache/huggingface`. Documents go to shard `id mod S`. If the trec-covid
+`vectors.npy` is missing, `scripts/recover_trec_covid_vectors.py` rebuilds it exactly from the
+IVF-Flat shards in `indexes/trec_covid_scaling/`; re-embedding would not match the cached
+quantizer and ground truth.
 
 Index checksums are not recorded: FAISS index bytes depend on BLAS, thread count and
 floating-point order. The reproducible property is behavioural, asserted by

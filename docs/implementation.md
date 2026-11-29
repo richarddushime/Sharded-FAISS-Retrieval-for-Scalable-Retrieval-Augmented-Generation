@@ -84,6 +84,7 @@ at most Σ stage / max stage.
 | `run_pipeline_speedup.sh`, `run_pipeline_encoders.sh`, `run_encoder_scaling.py` | Pipeline vs sequential; encoder replicas |
 | `run_shard_sweep_repeated.sh`, `fit_shard_sweep.py` | Repeated shard sweep and its scaling-law fit |
 | `check_shard_correctness.py`, `verify_data.py` | Sharded == unsharded on disk; corpus checksums |
+| `recover_trec_covid_vectors.py` | Rebuild the trec-covid `vectors.npy` exactly from the scaling cache |
 | `reproduce_all.sh`, `demo.sh`, `run_config.py` | Smoke/full tiers, short demo, YAML-driven runs |
 | `docker_mpi_sim.sh`, `run_multinode.sh`, `run_scaling_docker.sh` | Container entry points |
 | `wan_emulation.sh` | `tc netem` RTT injection (Linux, root) |
