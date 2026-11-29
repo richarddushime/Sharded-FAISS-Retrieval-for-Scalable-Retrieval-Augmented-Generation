@@ -52,7 +52,6 @@ Strong scaling of the retrieval kernel on trec-covid (N = 171,332), one Apple M4
 | [docs/failures.md](docs/failures.md) | Build and runtime problems and their fixes |
 | [experiments/](experiments/), [tests/](tests/) | One spec per claim; the offline test tier |
 | [paper/](paper/) | The report (`make paper`) |
-| [Articles/](Articles/) | The project article for Medium and Substack, and the script that draws its figures |
 | [dashboard/](dashboard/), [profiling/](profiling/) | Observability UI; cProfile analysis |
 
 ## Running it
@@ -92,7 +91,6 @@ mpirun --oversubscribe -np 5 python scripts/run_bench_mpi.py \
 (scifact, ephemeral) or `k8s/pvc-data.yaml` + `k8s/job-mpi-sim.yaml` (trec-covid, persistent). **WAN emulation**:
 `scripts/wan_emulation.sh`, procedure in [experiments/E04_wan_rtt.yaml](experiments/E04_wan_rtt.yaml).
 
-`data/`, `indexes/` and `.cache/` are git-ignored and rebuilt by the scripts above;
 `results/` is committed as the evidence behind the paper.
 
 ## Citing
