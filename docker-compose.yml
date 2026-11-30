@@ -16,44 +16,36 @@
 # Interactive shell (Open MPI + Python deps available):
 #   docker compose run --rm shell
 
+x-app: &app
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: sharded-faiss-retrieval:local
+  working_dir: /app
+  environment: &env
+    TOKENIZERS_PARALLELISM: "false"
+    OMP_NUM_THREADS: "4"
+    HF_HOME: /app/.cache/huggingface
+  volumes:
+    - sharded_data:/app/data
+    - sharded_indexes:/app/indexes
+    - hf_cache:/app/.cache/huggingface
+
 services:
   mpi-sim:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-    image: sharded-faiss-retrieval:local
-    working_dir: /app
+    <<: *app
     environment:
-      TOKENIZERS_PARALLELISM: "false"
-      OMP_NUM_THREADS: "4"
-      HF_HOME: /app/.cache/huggingface
+      <<: *env
       BEIR_DATASET: "trec-covid"   # or scifact (smaller, faster)
       # BEIR_MAX_DOCS: ""          # optional cap, e.g. "50000"
-      # Hugging Face rate limits: set in your environment if needed
-      # HF_TOKEN: ""
-    volumes:
-      - sharded_data:/app/data
-      - sharded_indexes:/app/indexes
-      - hf_cache:/app/.cache/huggingface
+      # HF_TOKEN:                  # uncomment, with no value, to pass your shell's token through
     entrypoint: ["/app/scripts/docker_mpi_sim.sh"]
     command: ["4"]
 
   shell:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile
-    image: sharded-faiss-retrieval:local
-    working_dir: /app
+    <<: *app
     stdin_open: true
     tty: true
-    environment:
-      TOKENIZERS_PARALLELISM: "false"
-      OMP_NUM_THREADS: "4"
-      HF_HOME: /app/.cache/huggingface
-    volumes:
-      - sharded_data:/app/data
-      - sharded_indexes:/app/indexes
-      - hf_cache:/app/.cache/huggingface
     command: ["bash", "-l"]
 
 volumes:

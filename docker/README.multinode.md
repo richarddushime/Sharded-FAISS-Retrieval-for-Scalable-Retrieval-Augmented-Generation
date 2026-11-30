@@ -8,7 +8,7 @@ bash scripts/run_multinode.sh 4 200      # build, start 5 containers, run
 docker compose -f docker/compose.multinode.yml down -v
 ```
 
-## What this changes, and what it does not
+## Compared with one container and a real cluster
 
 | | `docker_mpi_sim.sh` (existing) | `run_multinode.sh` (this) | Real cluster |
 |---|---|---|---|
@@ -16,9 +16,8 @@ docker compose -f docker/compose.multinode.yml down -v
 | Hosts | 1 | **1** | many |
 | MPI transport | shared memory | **TCP** | TCP over a fabric |
 | Process isolation | none (siblings) | separate namespaces | separate machines |
-| Latency measured | intra-process | loopback | network |
+| Latency measured | shared memory | loopback | network |
 | Supports a multi-node claim | no | **no** | yes |
-
 
 ## How it works
 
@@ -30,7 +29,7 @@ hostfile, so without SSH the ranks cannot span containers.
 `coordinator` first (so rank 0 lands there, as `MpiTopology` assumes) followed by
 `shard-1..N` at one slot each, builds the corpus and indexes once into a shared
 volume, then launches `mpirun --hostfile`. It ends by printing which host each
-rank actually ran on, so the topology is verifiable rather than assumed.
+rank ran on, so the placement can be checked.
 
 `--mca btl tcp,self` is set in both the image and the launch command. Without it
 Open MPI may select shared memory for co-located containers, which would make
@@ -39,8 +38,8 @@ this topology behave exactly like the single-container one.
 ## Security
 
 `Dockerfile.multinode` generates one SSH keypair at build time and installs it as
-both identity and `authorized_keys`, so every container trusts every other. That
-is what removes interactive setup from a disposable topology.
+both identity and `authorized_keys`, so every container trusts every other and
+no interactive setup is needed.
 
 The image therefore **embeds a private key**. `compose.multinode.yml` publishes
 no ports, so `sshd` is reachable only from sibling containers on the private
@@ -55,9 +54,9 @@ resolve. For a different shard count, regenerate the service list and hostfile â
 `run_multinode.sh` refuses any value other than 4 rather than launching a
 topology that does not match the file.
 
-## Path to a genuine multi-node result
+## Running on several hosts
 
 In increasing order of effort: plain VMs with a hostfile (lowest effort, and the
 easiest place to add `tc/netem` for the RTT sweep the scaling law needs); Docker
-Swarm or compose across hosts; Kubernetes with the Kubeflow MPI Operator. All
-three replace the *hosts* row of the table above; nothing in this directory does.
+Swarm or compose across hosts; Kubernetes with the Kubeflow MPI Operator. Each
+gives the ranks separate hosts, which nothing in this directory does.

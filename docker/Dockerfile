@@ -42,7 +42,7 @@ COPY Makefile    ./Makefile
 
 RUN chmod +x /app/scripts/*.sh
 
-# Default cache inside the image working tree (a writable volume in compose/k8s).
+# Default cache inside the image working tree (a writable volume in compose).
 ENV HF_HOME=/app/.cache/huggingface
 
 # Verify the offline artifact tier at build time: a container that ships a

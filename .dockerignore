@@ -19,7 +19,7 @@ indexes/
 # the image so the smoke tier can verify it without network access.
 results/scratch/
 
-# Prose docs and third-party PDFs add ~2 MB of build context for no runtime use.
+# Prose docs and the dashboard have no use inside the image.
 docs/
 dashboard/
 
