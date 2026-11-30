@@ -19,23 +19,6 @@ docker compose -f docker/compose.multinode.yml down -v
 | Latency measured | intra-process | loopback | network |
 | Supports a multi-node claim | no | **no** | yes |
 
-**This is not a multi-node deployment.** All five containers share one host
-kernel, one memory system and a loopback path. Latency here is not network
-latency. Results from this topology must not be reported as cluster results, and
-the report's Mapping section still states that every rank runs on a single
-machine.
-
-## Why it is still worth running
-
-The report notes that the collective/point-to-point protocol mismatch is masked
-by Open MPI's eager protocol under shared-memory transport: the payload is
-buffered without the receiver synchronising, so unmatched messages produce no
-visible failure. **That masking is a property of the transport.** Running the
-same ranks over TCP is the cheapest available way to exercise the other side of
-that prediction without provisioning hardware.
-
-This is the one experiment this topology can support that the single-container
-path cannot.
 
 ## How it works
 
