@@ -1,6 +1,5 @@
-"""Reads real artifacts already on disk: results/raw/*.jsonl (benchmark rows),
-results/processed/*.fit.json (scaling-law fits) and indexes/*/s*/shard_*/ (built
-FAISS shards), so the dashboard's historical charts show measured numbers rather
+"""Reads real artifacts already on disk: results/raw/*.jsonl (benchmark rows) and
+indexes/*/s*/shard_*/ (built FAISS shards), so the dashboard's historical charts show measured numbers rather
 than invented ones.
 
 All are optional — a fresh checkout with no benchmark run yet returns empty
@@ -13,9 +12,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RESULTS_DIR = REPO_ROOT / "results"
-RAW_DIR = RESULTS_DIR / "raw"
-PROCESSED_DIR = RESULTS_DIR / "processed"
+RAW_DIR = REPO_ROOT / "results" / "raw"
 # docs/DATA.md names this file as the canonical shard sweep: both corpora, three
 # order-alternated repetitions, one measurement method throughout.
 SHARD_SWEEP_PATH = RAW_DIR / "shard_sweep_repeated.jsonl"
@@ -127,25 +124,6 @@ def load_shard_sweep() -> list[dict[str, Any]]:
             }
         )
     return out
-
-
-def load_scaling_fit() -> dict[str, float]:
-    """Most recently modified results/processed/*.fit.json, normalised to
-    alpha/beta/gamma keys."""
-    if not PROCESSED_DIR.exists():
-        return {}
-    fits = sorted(PROCESSED_DIR.glob("*.fit.json"), key=lambda p: p.stat().st_mtime)
-    if not fits:
-        return {}
-    try:
-        data = json.loads(fits[-1].read_text())
-    except (json.JSONDecodeError, OSError):
-        return {}
-    # tolerate the older {"a": ..., "c": ...} naming from earlier script versions
-    alpha = data.get("alpha", data.get("a", 0.0))
-    beta = data.get("beta", 0.0)
-    gamma = data.get("gamma", data.get("c", 0.0))
-    return {"alpha": alpha, "beta": beta, "gamma": gamma}
 
 
 def estimate_memory_footprint_mb() -> list[dict[str, Any]]:

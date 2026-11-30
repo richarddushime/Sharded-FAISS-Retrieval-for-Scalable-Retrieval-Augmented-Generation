@@ -52,8 +52,8 @@ committed fits and figure manifest still match.
 
 - **One machine.** Every number comes from MPI ranks on one host sharing memory bandwidth,
   cores and one GPU, which bounds the speedups. Multi-node scaling and network costs are not
-  measured ([single_machine_limits.md](docs/single_machine_limits.md); plan in
-  [multi_node_scaling.md](docs/multi_node_scaling.md)).
+  measured ([single_machine_limits.md](docs/single_machine_limits.md); routes to a multi-node
+  run in [docker/README.multinode.md](docker/README.multinode.md#path-to-a-genuine-multi-node-result)).
 - **Heterogeneous, unpinned cores.** macOS cannot bind threads; every speedup curve changes
   slope at p = 5, and single runs are unreliable.
 - **Repetitions.** Strong scaling: median of 5 passes after a warm-up; pipeline and repeated

@@ -15,6 +15,7 @@ its toy corpus -- see walkthrough.py.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from dataclasses import asdict
@@ -28,7 +29,6 @@ import mpi_run
 from data_loader import (
     describe_corpora,
     estimate_memory_footprint_mb,
-    load_scaling_fit,
     load_shard_sweep,
     unbuilt_index_datasets,
 )
@@ -50,7 +50,6 @@ def api_history():
     return jsonify(
         {
             "shard_sweep": load_shard_sweep(),
-            "scaling_fit": load_scaling_fit(),
             "memory_footprint": estimate_memory_footprint_mb(),
             "memory_unbuilt": unbuilt_index_datasets(),
         }
@@ -129,8 +128,15 @@ def api_control_get():
 
 @app.post("/api/control")
 def api_control_post():
-    patch = request.get_json(force=True, silent=True) or {}
-    state = control_state.update(patch)
+    if (rejected := _require_json()) is not None:
+        return rejected
+    patch = request.get_json(silent=True)
+    if not isinstance(patch, dict):
+        return jsonify({"error": "body must be a JSON object"}), 400
+    try:
+        state = control_state.update(patch)
+    except (TypeError, ValueError) as exc:
+        return jsonify({"error": f"invalid control value: {exc}"}), 400
     return jsonify(asdict(state))
 
 
@@ -147,4 +153,6 @@ def api_live_stream():
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5050, debug=True, threaded=True)
+    # Werkzeug's debugger can run arbitrary code from the browser, so it is opt-in.
+    app.run(host="127.0.0.1", port=5050, debug=os.environ.get("FLASK_DEBUG") == "1",
+            threaded=True)

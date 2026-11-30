@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import threading
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 STATE_PATH = Path(__file__).parent / "control_state.json"
@@ -50,8 +50,8 @@ def load() -> ControlState:
                 st = ControlState(**{k: v for k, v in data.items() if k in ControlState.__annotations__})
                 st.clamp()
                 return st
-            except Exception:
-                pass
+            except (OSError, TypeError, ValueError):
+                pass  # unreadable or hand-edited file: fall back to the defaults
         return ControlState()
 
 
@@ -62,9 +62,11 @@ def save(state: ControlState) -> None:
 
 
 def update(patch: dict) -> ControlState:
+    """Apply the known fields of `patch` and persist; TypeError/ValueError on bad values."""
     state = load()
+    known = {f.name for f in fields(ControlState)}
     for key, value in patch.items():
-        if hasattr(state, key):
+        if key in known:
             setattr(state, key, value)
     save(state)
     return state

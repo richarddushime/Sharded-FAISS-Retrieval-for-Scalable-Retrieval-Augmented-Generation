@@ -213,6 +213,16 @@ def _cell_members(index) -> list[list[int]]:
     return members
 
 
+def _pickled_size(obj: Any) -> int:
+    """Bytes mpi4py's lower-case calls would send for `obj`.
+
+    mpi4py pickles with HIGHEST_PROTOCOL; plain pickle.dumps uses DEFAULT_PROTOCOL,
+    which is lower before Python 3.14 and gives larger sizes. MPI.pickle itself is not
+    used because importing mpi4py would initialise MPI inside the web server.
+    """
+    return len(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL))
+
+
 def _hits(ids: np.ndarray, scores: np.ndarray) -> list[dict[str, Any]]:
     return [{"id": int(d), "score": float(s)} for d, s in zip(ids, scores, strict=True) if d >= 0]
 
@@ -263,7 +273,7 @@ def run_walkthrough(question: str, n_shards: int, nprobe: int) -> dict[str, Any]
 
     # Stage 2: broadcast, per-shard search, gather.
     nq = q_vecs.shape[0]
-    bcast_bytes = [len(pickle.dumps(nq)), len(pickle.dumps(q_vecs))]
+    bcast_bytes = [_pickled_size(nq), _pickled_size(q_vecs)]
     shard_search: list[dict[str, Any]] = []
     candidate_lists: list[CandidateList] = []
     for s, index in enumerate(shard_indexes):
@@ -282,7 +292,7 @@ def run_walkthrough(question: str, n_shards: int, nprobe: int) -> dict[str, Any]
             "shard": s,
             "opened": opened,
             "hits": _hits(found_ids, found_scores),
-            "reply_bytes": len(pickle.dumps(reply)),
+            "reply_bytes": _pickled_size(reply),
         })
 
     # Stages 3-4: merge, BM25 rerank.

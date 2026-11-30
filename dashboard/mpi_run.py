@@ -83,7 +83,9 @@ def run_simulation(questions: list[str], n_shards: int, threads: int, mpi_batch:
             trace_path = Path(tmp) / "trace.json"
             # "--query=<text>" keeps a question that starts with "-" from being
             # parsed as an option by argparse.
-            args = ["-n", str(n_shards + 1), sys.executable, str(SIM_SCRIPT),
+            # --oversubscribe: Open MPI allots one slot per core, so a small machine
+            # such as a CI runner otherwise refuses the S + 1 ranks.
+            args = ["--oversubscribe", "-n", str(n_shards + 1), sys.executable, str(SIM_SCRIPT),
                     "--threads", str(threads), "--mpi-batch", str(mpi_batch),
                     "--trace-out", str(trace_path)] + [f"--query={q}" for q in questions]
             t0 = time.perf_counter()
@@ -104,7 +106,7 @@ def run_simulation(questions: list[str], n_shards: int, threads: int, mpi_batch:
             trace = json_safe(json.loads(trace_path.read_text(encoding="utf-8")))
     finally:
         _lock.release()
-    shown = ["mpiexec", "-n", str(n_shards + 1), "python",
+    shown = ["mpiexec", "--oversubscribe", "-n", str(n_shards + 1), "python",
              str(SIM_SCRIPT.relative_to(REPO_ROOT)), "--threads", str(threads),
              "--mpi-batch", str(mpi_batch), *(f'--query "{q}"' for q in questions),
              "--trace-out", "trace.json"]
