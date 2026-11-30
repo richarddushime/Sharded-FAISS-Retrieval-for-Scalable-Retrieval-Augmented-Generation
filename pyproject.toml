@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sharded-faiss-retrieval"
-version = "0.2.0"
+version = "1.0.0"
 description = "MPI-sharded FAISS retrieval with a 4-stage task-parallel pipeline and BM25 reranking for RAG."
 readme = "README.md"
 requires-python = ">=3.10"

@@ -6,7 +6,7 @@ see *Limitations*.
 
 ## Configuration
 
-BEIR `scifact` (N = 5,183), 200 queries, k = 10, M = 50, IVF-Flat, `nprobe` 16,
+Apple M4, macOS. BEIR `scifact` (N = 5,183), 200 queries, k = 10, M = 50, IVF-Flat, `nprobe` 16,
 merge threads 4, BM25 on, `OMP_NUM_THREADS=1`, standalone pipeline, S ∈ {1,2,4}.
 Deterministic `cProfile`; startup, import and model-hub I/O excluded.
 

@@ -13,7 +13,9 @@ Apple M4 with 16 GB, macOS. The ids are cited from scripts and other docs.
 | F6 | Shard directories present while a build still runs | Left over from an earlier 50,000-doc build | Check `len(np.load(shard/'ids.npy'))` against N/S, not directory existence |
 | F7 | Containers and data gone | `docker compose down -v` removes the named volumes | Use `docker compose stop` to pause; `down -v` only to dispose |
 
-Configuration that works for builds on this machine, with Docker stopped:
+Build configuration that worked on the Apple M4 (16 GB, macOS) with Docker stopped. The
+single-thread settings are needed on macOS, where torch and faiss-cpu each ship an OpenMP
+runtime (F2):
 
 ```bash
 OMP_NUM_THREADS=1 KMP_DUPLICATE_LIB_OK=TRUE TOKENIZERS_PARALLELISM=false \

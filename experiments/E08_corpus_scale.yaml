@@ -37,9 +37,9 @@ verify:
   - pytest tests/test_results_integrity.py -q
 
 notes: >-
-  Run on macOS with OMP_NUM_THREADS=1 KMP_DUPLICATE_LIB_OK=TRUE and Hugging Face offline
-  mode (docs/failures.md). A single-run sweep is not reliable on a heterogeneous laptop:
-  one of three trec-covid S=1 runs measured 2.2x lower throughput, and an earlier single
+  On macOS, run with OMP_NUM_THREADS=1 KMP_DUPLICATE_LIB_OK=TRUE and Hugging Face offline
+  mode (docs/failures.md). A single-run sweep is not reliable on cores of mixed speed: on
+  the M4, one of three trec-covid S=1 runs measured 2.2x lower throughput, and an earlier single
   run without warm-up recorded a 35% gain at S=2 that the repeated sweep does not
   reproduce (withdrawn). S=1 and S=2 shards can be produced from
   the S=4 payloads by re-partitioning vectors.npy without re-embedding.

@@ -7,11 +7,12 @@ mismatch.
 
 ## Corpora
 
-All corpora come from the public BEIR mirror
-(`https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip`), chosen
-because BEIR ships real queries and relevance judgments. `scripts/ingest_beir.py` converts a
-dataset into JSONL `{"id": int, "text": str}` plus queries, qrels and an `id_map.json` back to
-BEIR's string ids (`--list` shows the available datasets).
+All corpora come from the public BEIR mirror at TU Darmstadt, chosen because BEIR ships real
+queries and relevance judgments: [scifact.zip](https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip)
+and [trec-covid.zip](https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/trec-covid.zip).
+Other BEIR datasets are in the same folder under their own name. `scripts/ingest_beir.py`
+downloads one and converts it into JSONL `{"id": int, "text": str}` plus queries, qrels and an
+`id_map.json` back to BEIR's string ids (`--list` shows the available datasets).
 
 | Corpus | Command | Used for |
 |---|---|---|

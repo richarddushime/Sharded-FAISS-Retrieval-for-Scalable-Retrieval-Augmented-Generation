@@ -48,7 +48,7 @@ if [[ "$TIER" == "smoke" ]]; then
   "$PYTHON" paper/gen_assets.py
   echo
   echo "Smoke tier complete. Every correctness claim verified; figures rebuilt"
-  echo "from results/raw/. Run '$0 full' to re-measure on this machine."
+  echo "from results/raw/. Run '$0 full' to re-measure on your machine."
   exit 0
 fi
 
@@ -96,7 +96,7 @@ step "E03 — task-parallel overlap, standalone"
   --shards "$MAX_SHARDS" --mpi-batch 16 --merge-threads 4 --use-rerank --omp-threads 4
 
 step "E03 — task-parallel overlap, MPI ($((MAX_SHARDS + 1)) ranks)"
-# --oversubscribe: S+1 ranks on a laptop normally exceeds the physical core count.
+# --oversubscribe: S+1 ranks can exceed the core count of a small machine.
 if command -v mpirun >/dev/null 2>&1; then
   mpirun --oversubscribe -np "$((MAX_SHARDS + 1))" "$PYTHON" scripts/run_bench_mpi.py \
     --index-root "$INDEX_BASE/$DATASET_KEY/s$MAX_SHARDS" \

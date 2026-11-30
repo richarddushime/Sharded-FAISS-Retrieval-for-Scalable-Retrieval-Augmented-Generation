@@ -36,7 +36,7 @@ outcomes.
 |---|---|---|---|---|
 | C1 | Sharding is lossless: sharded top-k == unsharded top-k for exact indexes with `M ≥ k` | [E01](experiments/E01_correctness.yaml) | `pytest tests/test_sharded_equivalence.py` | smoke |
 | C2 | Recall stays at or above 0.92 as S grows | [E02](experiments/E02_shard_scaling.yaml) | `make full` | full |
-| C3 | Pipelining the four stages speeds up serving by at most Σ/max (1.12× here); measured 1.06× standalone, 0.97× under MPI | [E03](experiments/E03_task_parallel_overlap.yaml) | `make pipeline-speedup` | full |
+| C3 | Pipelining the four stages speeds up serving by at most Σ/max (1.12× on the M4); measured 1.06× standalone, 0.97× under MPI | [E03](experiments/E03_task_parallel_overlap.yaml) | `make pipeline-speedup` | full |
 | C4 | β becomes identifiable once runs span several RTT conditions | [E04](experiments/E04_wan_rtt.yaml) | Linux + `tc/netem` | full |
 | C5 | A straggler timeout trades recall for bounded p99 (implemented, not yet measured) | [E05](experiments/E05_straggler_timeout.yaml) | `mpirun … --timeout-s` | full |
 | C6 | The recall/latency/footprint trade-off across index families holds under sharding | [E06](experiments/E06_index_ablation.yaml) | `make full` | full |

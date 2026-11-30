@@ -3,6 +3,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
+> **Start here:** [Sharding vector search for RAG: what actually gets faster?](https://medium.com/@richarddushime/sharding-vector-search-for-rag-what-actually-gets-faster-fd44d8138a7e?sharedUserId=richarddushime)
+> on Medium explains the project and its findings without the code.
+
 **Course**: High Performance Computing — Università degli Studi di Messina  
 **Author**: Dushime Mudahera Richard  
 **Supervisor**: Prof. Salvatore Distefano
@@ -22,7 +25,7 @@ returns, for a query vector, the k most similar of N stored vectors. The query p
 ```bash
 make setup     # create .venv and install with dev extras
 make smoke     # verify offline: tests + results consistency, under a minute
-make full      # re-measure on this machine (downloads a BEIR corpus)
+make full      # re-measure on your machine (downloads a BEIR corpus)
 ```
 
 ## Results
@@ -98,7 +101,6 @@ mpirun --oversubscribe -np 5 python scripts/run_bench_mpi.py \
 
 | | |
 |---|---|
-| Medium Article | [Sharded FAISS Retrieval for Scalable RAG](https://medium.com/@richarddushime/sharding-vector-search-for-rag-what-actually-gets-faster-fd44d8138a7e?sharedUserId=richarddushime) |
 | Background | [The Faiss library](https://arxiv.org/abs/2401.08281) (Douze et al., 2024); [Product Quantization for Nearest Neighbor Search](https://doi.org/10.1109/TPAMI.2010.57) (Jégou et al., 2011) |
 | Embedding model | [sentence-transformers/all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) |
 | Corpora | [BeIR/scifact](https://huggingface.co/datasets/BeIR/scifact), [BeIR/trec-covid](https://huggingface.co/datasets/BeIR/trec-covid) on Hugging Face; `scripts/ingest_beir.py` downloads them from the BEIR mirror ([docs/DATA.md](docs/DATA.md)) |

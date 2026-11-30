@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Five-minute live demo: correctness checks, the MPI serving pipeline, and one slice of
+# Short demo: correctness checks, the MPI serving pipeline, and one slice of
 # the strong-scaling sweep (OpenMP vs MPI vs hybrid at p=4).
 #
 #   bash scripts/demo.sh            # or: make demo
