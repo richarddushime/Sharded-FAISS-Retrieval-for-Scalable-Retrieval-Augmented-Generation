@@ -11,18 +11,18 @@ Fri Sep  4 09:29:49 2026    profiling/results/pstats/s2.pstats
         4    1.066    0.266    1.066    0.266 {method 'cpu' of 'torch._C.TensorBase' objects}
      3039    0.403    0.000    0.403    0.000 {method 'read' of '_io.BufferedReader' objects}
       163    0.322    0.002    0.322    0.002 {built-in method _imp.create_dynamic}
-     2000    0.164    0.000    0.300    0.000 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/src/sharded_faiss/rerank/bm25.py:75(_score_doc)
+     2000    0.164    0.000    0.300    0.000 src/sharded_faiss/rerank/bm25.py:75(_score_doc)
   444/426    0.151    0.000    0.151    0.000 {method 'to' of 'torch._C.TensorBase' objects}
       148    0.148    0.001    0.148    0.001 {built-in method torch._C._nn.linear}
    4117/1    0.146    0.000    1.954    1.954 {built-in method builtins.exec}
      3023    0.141    0.000    0.141    0.000 {built-in method marshal.loads}
-     2676    0.122    0.000    0.239    0.000 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/transformers/utils/import_utils.py:2541(fetch__all__)
+     2676    0.122    0.000    0.239    0.000 site-packages/transformers/utils/import_utils.py:2541(fetch__all__)
        24    0.113    0.005    0.113    0.005 {built-in method torch._C._nn.scaled_dot_product_attention}
-        1    0.111    0.111    0.221    0.221 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/src/sharded_faiss/rerank/bm25.py:42(build)
+        1    0.111    0.111    0.221    0.221 src/sharded_faiss/rerank/bm25.py:42(build)
      5405    0.102    0.000    0.102    0.000 {method 'findall' of 're.Pattern' objects}
         1    0.083    0.083    0.083    0.083 {method 'do_handshake' of '_ssl._SSLSocket' objects}
   1091616    0.080    0.000    0.080    0.000 {method 'get' of 'dict' objects}
-   909/11    0.076    0.000    0.407    0.037 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/transformers/utils/import_utils.py:2583(create_import_structure_from_path)
+   909/11    0.076    0.000    0.407    0.037 site-packages/transformers/utils/import_utils.py:2583(create_import_structure_from_path)
   1610485    0.073    0.000    0.073    0.000 {method 'startswith' of 'str' objects}
        12    0.072    0.006    0.072    0.006 {built-in method torch.embedding}
     12492    0.070    0.000    0.070    0.000 {method 'splitlines' of 'str' objects}
@@ -45,30 +45,30 @@ Fri Sep  4 09:29:49 2026    profiling/results/pstats/s2.pstats
    List reduced from 17407 to 25 due to restriction <25>
 
    ncalls  tottime  percall  cumtime  percall filename:lineno(function)
-       24    0.000    0.000    3.450    0.144 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpx/_client.py:771(request)
-       24    0.000    0.000    3.439    0.143 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpx/_client.py:879(send)
-       24    0.000    0.000    3.415    0.142 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpx/_client.py:930(_send_handling_auth)
-       24    0.000    0.000    3.415    0.142 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpx/_client.py:964(_send_handling_redirects)
-       24    0.001    0.000    3.398    0.142 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpx/_client.py:1001(_send_single_request)
-       24    0.001    0.000    3.376    0.141 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpx/_transports/default.py:230(handle_request)
-       24    0.001    0.000    3.371    0.140 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpcore/_sync/connection_pool.py:199(handle_request)
-       24    0.000    0.000    3.365    0.140 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpcore/_sync/connection.py:69(handle_request)
+       24    0.000    0.000    3.450    0.144 site-packages/httpx/_client.py:771(request)
+       24    0.000    0.000    3.439    0.143 site-packages/httpx/_client.py:879(send)
+       24    0.000    0.000    3.415    0.142 site-packages/httpx/_client.py:930(_send_handling_auth)
+       24    0.000    0.000    3.415    0.142 site-packages/httpx/_client.py:964(_send_handling_redirects)
+       24    0.001    0.000    3.398    0.142 site-packages/httpx/_client.py:1001(_send_single_request)
+       24    0.001    0.000    3.376    0.141 site-packages/httpx/_transports/default.py:230(handle_request)
+       24    0.001    0.000    3.371    0.140 site-packages/httpcore/_sync/connection_pool.py:199(handle_request)
+       24    0.000    0.000    3.365    0.140 site-packages/httpcore/_sync/connection.py:69(handle_request)
   6260/30    0.007    0.000    3.247    0.108 <frozen importlib._bootstrap>:1360(_find_and_load)
   3318/24    0.008    0.000    3.246    0.135 <frozen importlib._bootstrap>:1308(_find_and_load_unlocked)
   3195/30    0.004    0.000    3.244    0.108 <frozen importlib._bootstrap>:914(_load_unlocked)
   3023/30    0.003    0.000    3.243    0.108 <frozen importlib._bootstrap_external>:753(exec_module)
-    98/29    0.001    0.000    3.237    0.112 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/huggingface_hub/utils/_validators.py:78(_inner_fn)
+    98/29    0.001    0.000    3.237    0.112 site-packages/huggingface_hub/utils/_validators.py:78(_inner_fn)
   9674/52    0.002    0.000    3.237    0.062 <frozen importlib._bootstrap>:483(_call_with_frames_removed)
-       24    0.001    0.000    3.235    0.135 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpcore/_sync/http11.py:65(handle_request)
-       51    0.001    0.000    3.235    0.063 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpcore/_sync/http11.py:209(_receive_event)
-       24    0.000    0.000    3.222    0.134 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpcore/_sync/http11.py:170(_receive_response_headers)
-       28    0.001    0.000    3.215    0.115 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/httpcore/_backends/sync.py:124(read)
-       28    0.000    0.000    3.214    0.115 /opt/homebrew/Cellar/python@3.14/3.14.3_1/Frameworks/Python.framework/Versions/3.14/lib/python3.14/ssl.py:1278(recv)
-       28    0.000    0.000    3.213    0.115 /opt/homebrew/Cellar/python@3.14/3.14.3_1/Frameworks/Python.framework/Versions/3.14/lib/python3.14/ssl.py:1129(read)
+       24    0.001    0.000    3.235    0.135 site-packages/httpcore/_sync/http11.py:65(handle_request)
+       51    0.001    0.000    3.235    0.063 site-packages/httpcore/_sync/http11.py:209(_receive_event)
+       24    0.000    0.000    3.222    0.134 site-packages/httpcore/_sync/http11.py:170(_receive_response_headers)
+       28    0.001    0.000    3.215    0.115 site-packages/httpcore/_backends/sync.py:124(read)
+       28    0.000    0.000    3.214    0.115 stdlib/ssl.py:1278(recv)
+       28    0.000    0.000    3.213    0.115 stdlib/ssl.py:1129(read)
        28    3.213    0.115    3.213    0.115 {method 'read' of '_ssl._SSLSocket' objects}
-        1    0.000    0.000    3.080    3.080 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/sentence_transformers/__init__.py:1(<module>)
-       11    0.000    0.000    2.842    0.258 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/huggingface_hub/file_download.py:804(hf_hub_download)
-       11    0.001    0.000    2.841    0.258 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/huggingface_hub/file_download.py:1007(_hf_hub_download_to_cache_dir)
-       11    0.000    0.000    2.831    0.257 /Users/rdm/oss/HPC/Sharded-FAISS-Retrieval-for-Scalable-Retrieval-Augmented-Generation/.venv/lib/python3.14/site-packages/huggingface_hub/file_download.py:1598(_get_metadata_or_catch_error)
+        1    0.000    0.000    3.080    3.080 site-packages/sentence_transformers/__init__.py:1(<module>)
+       11    0.000    0.000    2.842    0.258 site-packages/huggingface_hub/file_download.py:804(hf_hub_download)
+       11    0.001    0.000    2.841    0.258 site-packages/huggingface_hub/file_download.py:1007(_hf_hub_download_to_cache_dir)
+       11    0.000    0.000    2.831    0.257 site-packages/huggingface_hub/file_download.py:1598(_get_metadata_or_catch_error)
 
 

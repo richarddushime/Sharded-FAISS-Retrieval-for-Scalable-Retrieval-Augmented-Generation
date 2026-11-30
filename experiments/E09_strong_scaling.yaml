@@ -3,7 +3,7 @@ title: Strong scaling — pure OpenMP, pure MPI and hybrid MPI+OpenMP
 claim: >-
   The two-phase distributed IVF search returns the sequential result for every number
   of processing elements p = ranks x threads. On one 10-core Apple M4 its speedup at
-  p=10 is 5.3x (OpenMP), 5.2x (hybrid) and 3.6x (MPI) for IVF-SQ8, near-linear up to the
+  p=10 is 5.3x (OpenMP), 5.1x (hybrid) and 3.6x (MPI) for IVF-SQ8, near-linear up to the
   4 performance cores, and at most 2.4x for uncompressed vectors, which are
   memory-bandwidth-bound.
 tier: full

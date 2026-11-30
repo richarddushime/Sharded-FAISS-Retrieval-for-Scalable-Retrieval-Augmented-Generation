@@ -30,7 +30,7 @@ ordered, so never the first N).
 | `data/trec_covid_queries.jsonl` | 50 | 4,602 |
 | `data/trec_covid_qrels_test.tsv` | 66,337 | 748,858 |
 
-SHA-256 digests are in `data_manifest.json` (recorded 2026-09-03). A mismatch usually means a
+SHA-256 digests are in `data_manifest.json` (recorded 2026-09-06). A mismatch usually means a
 newer BEIR release, a different sample, or a truncated download.
 
 ## Indexes
@@ -38,10 +38,7 @@ newer BEIR release, a different sample, or a truncated download.
 `indexes/<dataset>/s<S>/` holds `build_config.json` and one `shard_NNNN/` per shard with
 `vectors.npy`, `ids.npy`, `meta.jsonl`, `faiss.index` and `index_config.json`. Embeddings are
 `sentence-transformers/all-MiniLM-L6-v2` (384-d, normalised, so inner product = cosine),
-cached under `.cache/huggingface`. Documents go to shard `id mod S`. If the trec-covid
-`vectors.npy` is missing, `scripts/recover_trec_covid_vectors.py` rebuilds it exactly from the
-IVF-Flat shards in `indexes/trec_covid_scaling/`; re-embedding would not match the cached
-quantizer and ground truth.
+cached under `.cache/huggingface`. Documents go to shard `id mod S`.
 
 Index checksums are not recorded: FAISS index bytes depend on BLAS, thread count and
 floating-point order. The reproducible property is behavioural, asserted by

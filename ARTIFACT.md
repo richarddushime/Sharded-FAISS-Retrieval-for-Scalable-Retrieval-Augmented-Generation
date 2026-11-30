@@ -40,9 +40,9 @@ outcomes.
 | C4 | β becomes identifiable once runs span several RTT conditions | [E04](experiments/E04_wan_rtt.yaml) | Linux + `tc/netem` | full |
 | C5 | A straggler timeout trades recall for bounded p99 (implemented, not yet measured) | [E05](experiments/E05_straggler_timeout.yaml) | `mpirun … --timeout-s` | full |
 | C6 | The recall/latency/footprint trade-off across index families holds under sharding | [E06](experiments/E06_index_ablation.yaml) | `make full` | full |
-| C7 | BM25 is genuinely distinct work, not padding | [E07](experiments/E07_rerank_ablation.yaml) | `pytest tests/test_bm25.py` | smoke |
+| C7 | BM25 reranking does work of its own: it changes the final ranking and has a measurable stage cost | [E07](experiments/E07_rerank_ablation.yaml) | `pytest tests/test_bm25.py` | smoke |
 | C8 | With shards searched in turn on one core, partitioning lowers throughput at both corpus scales | [E08](experiments/E08_corpus_scale.yaml) | `bash scripts/run_shard_sweep_repeated.sh 3` | full |
-| C9 | The two-phase kernel returns the sequential result for every p; IVF-SQ8 reaches 5.3× (OpenMP) / 5.2× (hybrid) / 3.6× (MPI) at p = 10, uncompressed vectors ≤ 2.4× | [E09](experiments/E09_strong_scaling.yaml) | `make scaling` | full |
+| C9 | The two-phase kernel returns the sequential result for every p; IVF-SQ8 reaches 5.3× (OpenMP) / 5.1× (hybrid) / 3.6× (MPI) at p = 10, uncompressed vectors ≤ 2.4× | [E09](experiments/E09_strong_scaling.yaml) | `make scaling` | full |
 | C10 | All processes share one memory system: 64 GB/s from one, 73 GB/s from 2–4, ~111 GB/s peak | [E10](experiments/E10_memory_bandwidth.yaml) | `scripts/probe_bandwidth.py` under `mpirun` | full |
 
 `tests/test_results_integrity.py` re-fits the scaling law from `results/raw/` and checks the
@@ -53,7 +53,7 @@ committed fits and figure manifest still match.
 - **One machine.** Every number comes from MPI ranks on one host sharing memory bandwidth,
   cores and one GPU, which bounds the speedups. Multi-node scaling and network costs are not
   measured ([single_machine_limits.md](docs/single_machine_limits.md); routes to a multi-node
-  run in [docker/README.multinode.md](docker/README.multinode.md#path-to-a-genuine-multi-node-result)).
+  run in [docker/README.multinode.md](docker/README.multinode.md#running-on-several-hosts)).
 - **Heterogeneous, unpinned cores.** macOS cannot bind threads; every speedup curve changes
   slope at p = 5, and single runs are unreliable.
 - **Repetitions.** Strong scaling: median of 5 passes after a warm-up; pipeline and repeated

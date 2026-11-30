@@ -57,7 +57,9 @@ for S in $SHARD_COUNTS; do
   # Flat profile, ranked by self ("tottime") and by inclusive ("cumtime").
   "$PYTHON" - "$OUT_PSTATS/s${S}.pstats" "$OUT_TEXT/s${S}.flat.txt" <<'PY'
 import pstats, sys
-stats = pstats.Stats(sys.argv[1])
+sys.path.insert(0, "profiling/scripts")
+from pstats_paths import make_portable
+stats = make_portable(pstats.Stats(sys.argv[1]))
 with open(sys.argv[2], "w") as fh:
     stats.stream = fh
     fh.write("=== FLAT PROFILE — ranked by self time (tottime) ===\n")

@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import cProfile
 import os
+import pstats
 import sys
 import time
 from pathlib import Path
@@ -31,6 +32,9 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from pstats_paths import make_portable  # noqa: E402
 
 
 def main() -> None:
@@ -68,7 +72,7 @@ def main() -> None:
     result = bench_sharded_standalone(**kwargs)
     profiler.disable()
     wall_s = time.perf_counter() - t1
-    profiler.dump_stats(str(args.out))
+    make_portable(pstats.Stats(profiler)).dump_stats(str(args.out))
 
     print(f"profiled pipeline wall time: {wall_s:.2f} s "
           f"(recall@10={result.mean_recall_at_k:.4f}, QPS={result.qps:.1f})")

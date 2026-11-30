@@ -12,13 +12,13 @@ steps:
   - name: build one index set per family
     run: >-
       for kind in flat ivf_flat hnsw_flat ivf_pq; do
-        python scripts/build_index.py --input-jsonl data/scifact.jsonl
-        --out indexes/ablation/$kind --shards 4 --index-kind $kind --omp-threads 4; done
+      python scripts/build_index.py --input-jsonl data/scifact.jsonl
+      --out indexes/ablation/$kind --shards 4 --index-kind $kind --omp-threads 4; done
   - name: benchmark each
     run: >-
       for kind in flat ivf_flat hnsw_flat ivf_pq; do
-        python scripts/run_bench_mpi.py --index-root indexes/ablation/$kind
-        --shards 4 --use-rerank; done
+      python scripts/run_bench_mpi.py --index-root indexes/ablation/$kind
+      --shards 4 --use-rerank --json-out results/raw/index_ablation.jsonl; done
     expect: >-
       flat gives recall 1.0 as the reference; ivf_pq gives the smallest on-disk
       footprint at the largest recall cost

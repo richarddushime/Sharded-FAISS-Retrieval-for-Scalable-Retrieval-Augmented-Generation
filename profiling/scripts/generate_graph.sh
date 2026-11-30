@@ -8,8 +8,8 @@
 #   *.pdf/.png  trimmed to 5% node / 3% edge — for report inclusion
 #
 # The trimmed view only raises the threshold; it never removes a node the full
-# view shows as dominant, so no bottleneck is hidden by the filtering. Both are
-# committed so the trimming can be checked.
+# view shows as dominant, so no bottleneck is hidden by the filtering. Both .dot
+# files are committed so the trimming can be checked; the full PNGs are not.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

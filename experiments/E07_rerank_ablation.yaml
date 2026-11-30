@@ -1,9 +1,9 @@
 id: E07
 title: BM25 rerank ablation
 claim: >-
-  Stage 4 is algorithmically distinct work, not padding: disabling it removes a
-  measurable stage cost and a measurable amount of overlap savings, and changes
-  the final ranking.
+  Stage 4 is separate work from the dense search: disabling it removes a
+  measurable stage cost and part of the overlap savings, and changes the final
+  ranking.
 tier: smoke
 paper_ref: "Section VI-E"
 depends_on: [E03]
@@ -12,8 +12,8 @@ steps:
   - name: ranking behaviour
     run: pytest tests/test_bm25.py -q
     expect: >-
-      rerank demonstrably reorders candidates (it is not a pass-through), IDF
-      discriminates rare from ubiquitous terms, and length normalisation applies
+      rerank changes the candidate order, IDF separates rare from common terms,
+      and length normalisation applies
   - name: with vs. without, end to end
     tier: full
     run: >-
@@ -24,6 +24,6 @@ steps:
 outputs: []
 notes: >-
   BM25 is sparse integer TF x IDF over token bags; ANN search is dense float32
-  inner product over IVF lists. Different data structures, arithmetic and memory
-  access patterns — which is what makes concurrent execution task parallelism
-  rather than more data parallelism.
+  inner product over IVF lists, with different data structures, arithmetic and
+  memory access. Running the two at once on different micro-batches is therefore
+  task parallelism.

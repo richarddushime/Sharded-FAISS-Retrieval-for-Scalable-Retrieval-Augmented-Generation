@@ -1022,8 +1022,8 @@ The system is implemented in Python on FAISS and \texttt{mpi4py} as the package
 hash partitioning and shard storage, MPI topology with role assignment and rank-count
 validation, stage-timing instrumentation), with the benchmark drivers of
 Table~\ref{tab:levels} in \texttt{scripts/}. Parameters are configuration dataclasses set from
-the command line or YAML; Docker and Kubernetes definitions reproduce the multi-rank runs
-without a dedicated cluster. The source code, the measured results are in the project repository~\cite{dushime2026sharded}.
+the command line or YAML; Docker definitions reproduce the multi-rank runs
+without a dedicated cluster. The source code and the measured results are in the project repository~\cite{dushime2026sharded}.
 
 \textbf{Global identifiers.} Each shard index is wrapped in FAISS's \texttt{IndexIDMap2}, so
 shard-local search returns the caller's document identifiers rather than shard-internal row

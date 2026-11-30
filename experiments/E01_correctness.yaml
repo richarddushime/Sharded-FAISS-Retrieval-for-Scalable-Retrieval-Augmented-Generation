@@ -23,6 +23,6 @@ steps:
 
 outputs: []
 notes: >-
-  The synthetic step is the one that runs on every commit; it needs no model
-  download and finishes in well under a second. The real-corpus step additionally
-  exercises the embedding path and on-disk shard layout.
+  The synthetic step runs in CI; it needs no model download and takes under a
+  second. The real-corpus step also covers the embedding path and the on-disk
+  shard layout.

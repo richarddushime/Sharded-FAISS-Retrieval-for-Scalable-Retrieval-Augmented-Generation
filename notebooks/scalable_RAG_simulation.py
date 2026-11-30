@@ -10,12 +10,12 @@ and what it produced in this run:
   Part C  answering          Stages 1-4 of scripts/run_bench_mpi.py (--schedule sequential)
   Part D  generation         the RAG steps after retrieval, outside this project (simulated)
 
-Run (P processes = 1 coordinator + P-1 shard workers):
-    mpiexec -n 4 .venv/bin/python scalable_RAG_simulation.py
-    mpiexec -n 4 .venv/bin/python scalable_RAG_simulation.py --step   # pause after each step
-    mpiexec -n 4 .venv/bin/python scalable_RAG_simulation.py \\
+Run from the repository root (P processes = 1 coordinator + P-1 shard workers):
+    mpiexec -n 4 .venv/bin/python notebooks/scalable_RAG_simulation.py
+    mpiexec -n 4 .venv/bin/python notebooks/scalable_RAG_simulation.py --step   # pause after each step
+    mpiexec -n 4 .venv/bin/python notebooks/scalable_RAG_simulation.py \\
         --query "distributed faiss search" --query "neural network models"
-    # --trace-out run.json records every batch for notebooks/rag_simulation_visualized.ipynb
+    # --trace-out run.json records every batch for notebooks/sharded-faiss-RAG-notebook.ipynb
 
 Stand-ins for the real components; everything else calls the project's own code in
 src/sharded_faiss or mirrors it:
@@ -25,10 +25,6 @@ src/sharded_faiss or mirrors it:
   * Part A runs on rank 0 while the shard ranks wait, where the real build is a
     separate program run beforehand;
   * Part D calls no language model.
-
-mpiexec -n 4 .venv/bin/python scalable_RAG_simulation.py --step    # pauses after each step
-mpiexec -n 4 .venv/bin/python scalable_RAG_simulation.py --query "distributed faiss search"
-
 """
 
 from __future__ import annotations
@@ -36,7 +32,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import pickle
 import re
 import shutil
 import subprocess
@@ -55,7 +50,7 @@ import numpy as np
 from mpi4py import MPI
 
 # Lets the script run from a checkout without `pip install -e .`.
-sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from sharded_faiss.config import IndexConfig  # noqa: E402
 from sharded_faiss.index.faiss_factory import build_index, load_index, save_index  # noqa: E402
 from sharded_faiss.index.search import batch_search_topk  # noqa: E402
@@ -629,11 +624,11 @@ def serve_batch(comm: MPI.Comm, state: RankState) -> bool:
                          + (f"; skipped {skipped_txt}" if skipped else ""))
             lines.append(f"       best {LOCAL_TOP_M}: {describe_hits(ids[qi], scores[qi])}")
     received = [
-        (f"bcast #1: nq = {nq}", len(pickle.dumps(nq)), wait_nq),
-        (f"bcast #2: {nq}x{DIM} question table", len(pickle.dumps(q_vecs)), wait_vecs),
+        (f"bcast #1: nq = {nq}", len(MPI.pickle.dumps(nq)), wait_nq),
+        (f"bcast #2: {nq}x{DIM} question table", len(MPI.pickle.dumps(q_vecs)), wait_vecs),
     ]
     comm.gather({"lines": lines, "search_s": t_search, "received": received,
-                 "reply_bytes": len(pickle.dumps(results)), "send_s": t_send,
+                 "reply_bytes": len(MPI.pickle.dumps(results)), "send_s": t_send,
                  "pid": os.getpid(), "pool": pool, "threads_before": threads_before,
                  "threads_after": state.os_threads, "cells": state.members,
                  "opened": opened_cells, "ids": ids.tolist(),
@@ -721,7 +716,7 @@ def answer_batch(nar: Narrator, state: RankState, queries: list[str], batch_no: 
     narration = comm.gather(None, root=COORDINATOR)[1:]
     t.search_max = max(n["search_s"] for n in narration)
     t.gather_bytes = sum(n["reply_bytes"] for n in narration)
-    count_bytes, vec_bytes = len(pickle.dumps(nq)), len(pickle.dumps(q_vecs))
+    count_bytes, vec_bytes = len(MPI.pickle.dumps(nq)), len(MPI.pickle.dumps(q_vecs))
     t.fanout_bytes = (count_bytes + vec_bytes) * n_shards
     workers = f"ranks 1-{n_shards}" if n_shards > 1 else "rank 1"
     nar.say(f"SEND  bcast #1 -> {workers}: nq = {nq} (a Python int, {count_bytes} bytes "
@@ -1053,7 +1048,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--step", action="store_true", help="pause for Enter after each step")
     ap.add_argument("--trace-out", type=Path, default=None,
                     help="write every batch's measurements as JSON (read by "
-                         "notebooks/rag_simulation_visualized.ipynb)")
+                         "notebooks/sharded-faiss-RAG-notebook.ipynb)")
     return ap.parse_args()
 
 

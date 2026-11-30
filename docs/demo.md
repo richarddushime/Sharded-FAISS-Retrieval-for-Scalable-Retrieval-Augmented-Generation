@@ -1,4 +1,4 @@
-#  Project Demo 
+# Project Demo
 
 ## 0. Setup (once per terminal)
 
@@ -193,7 +193,7 @@ make docker-sim          # one Linux container with Open MPI
 make docker-multinode    # one rank per container over TCP (still one host)
 ```
 
-Across real machines (runbook in `docs/multi_node_scaling.md`, not yet measured):
+Across real machines (not yet measured; routes in [docker/README.multinode.md](../docker/README.multinode.md#running-on-several-hosts)):
 
 ```bash
 mpirun --hostfile hosts.cloud --map-by node --bind-to none -np 3 hostname

@@ -10,9 +10,10 @@
       "by_stage_pct": {
         "Stage 1 (encode)": 71.77,
         "Stage 4 (BM25 rerank)": 19.12,
-        "other": 4.52,
-        "Stage 2 (FAISS search)": 2.91,
+        "other": 4.55,
+        "Stage 2 (FAISS search)": 2.68,
         "I/O and setup": 1.65,
+        "Stage 3 (top-k merge)": 0.2,
         "Evaluation only": 0.03
       },
       "top_functions": [
@@ -158,9 +159,10 @@
       "by_stage_pct": {
         "Stage 1 (encode)": 71.56,
         "Stage 4 (BM25 rerank)": 20.61,
-        "other": 3.21,
-        "Stage 2 (FAISS search)": 3.0,
-        "I/O and setup": 1.58,
+        "other": 3.25,
+        "Stage 2 (FAISS search)": 2.63,
+        "I/O and setup": 1.59,
+        "Stage 3 (top-k merge)": 0.33,
         "Evaluation only": 0.03
       },
       "top_functions": [
@@ -306,9 +308,10 @@
       "by_stage_pct": {
         "Stage 1 (encode)": 71.41,
         "Stage 4 (BM25 rerank)": 20.27,
-        "Stage 2 (FAISS search)": 3.85,
-        "other": 2.85,
-        "I/O and setup": 1.59,
+        "Stage 2 (FAISS search)": 3.2,
+        "other": 2.89,
+        "I/O and setup": 1.6,
+        "Stage 3 (top-k merge)": 0.6,
         "Evaluation only": 0.03
       },
       "top_functions": [

@@ -66,6 +66,8 @@ ignore = ["E501"]
 # Tests import fixtures from conftest by module name after pytest puts tests/
 # on sys.path; that is a deliberate E402/import-order exception.
 "tests/*" = ["E402"]
+# Notebooks put sys.path set-up before their imports and import per section.
+"notebooks/*.ipynb" = ["E402"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"
@@ -74,5 +76,5 @@ testpaths = ["tests"]
 pythonpath = ["tests", "scripts", "src"]
 addopts = "-ra --strict-markers"
 markers = [
-  "slow: needs a real corpus, an embedding model, or an MPI launch (excluded from CI)",
+  "slow: needs a real corpus or an embedding model; deselect with -m 'not slow'",
 ]

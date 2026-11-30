@@ -47,6 +47,8 @@ Strong scaling of the retrieval kernel on trec-covid (N = 171,332), one Apple M4
 | Document | Read it for |
 |---|---|
 | [ARTIFACT.md](ARTIFACT.md) | Claims, how to check each one, limitations |
+| [docs/implementation.md](docs/implementation.md) | How the code works: parallelism levels, MPI protocol, scaling kernel, measurement rules |
+| [notebooks/](notebooks/) | The query path step by step on a nine-document toy corpus |
 | [docs/DATA.md](docs/DATA.md) | Corpora, checksums, and what each results file holds |
 | [docs/single_machine_limits.md](docs/single_machine_limits.md) | Measured limits of one machine |
 | [docs/failures.md](docs/failures.md) | Build and runtime problems and their fixes |
@@ -87,11 +89,19 @@ mpirun --oversubscribe -np 5 python scripts/run_bench_mpi.py \
 
 **Docker** (Linux + Open MPI; trec-covid by default, cached in volumes after the first run):
 `docker compose build && docker compose run --rm mpi-sim`, or
-`-e BEIR_DATASET=scifact` for the small corpus. **Kubernetes**: `kubectl apply -f k8s/namespace.yaml -f k8s/job-mpi-sim-emptydir.yaml`
-(scifact, ephemeral) or `k8s/pvc-data.yaml` + `k8s/job-mpi-sim.yaml` (trec-covid, persistent). **WAN emulation**:
+`-e BEIR_DATASET=scifact` for the small corpus. **WAN emulation**:
 `scripts/wan_emulation.sh`, procedure in [experiments/E04_wan_rtt.yaml](experiments/E04_wan_rtt.yaml).
 
 `results/` is committed as the evidence behind the paper.
+
+## Links
+
+| | |
+|---|---|
+| Medium Article | [Sharded FAISS Retrieval for Scalable RAG](https://medium.com/@richarddushime/sharding-vector-search-for-rag-what-actually-gets-faster-fd44d8138a7e?sharedUserId=richarddushime) |
+| Background | [The Faiss library](https://arxiv.org/abs/2401.08281) (Douze et al., 2024); [Product Quantization for Nearest Neighbor Search](https://doi.org/10.1109/TPAMI.2010.57) (Jégou et al., 2011) |
+| Embedding model | [sentence-transformers/all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) |
+| Corpora | [BeIR/scifact](https://huggingface.co/datasets/BeIR/scifact), [BeIR/trec-covid](https://huggingface.co/datasets/BeIR/trec-covid) on Hugging Face; `scripts/ingest_beir.py` downloads them from the BEIR mirror ([docs/DATA.md](docs/DATA.md)) |
 
 ## Citing
 

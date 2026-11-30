@@ -11,8 +11,8 @@ IVF-SQ8. Useful work is counted as 2*d flops per scored vector for both.
 """
 from __future__ import annotations
 
+import argparse
 import json
-import sys
 import time
 from pathlib import Path
 
@@ -20,6 +20,10 @@ import numpy as np
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip())
+    ap.add_argument("out", nargs="?", type=Path, help="write the rows as JSON here")
+    args = ap.parse_args()
+
     import faiss
 
     d, n_db, n_q = 384, 2048, 4096
@@ -51,8 +55,8 @@ def main() -> None:
             rows.append({"kernel": name, "threads": threads, "gflop_s": gflops,
                          "ns_per_element": best / (n_db * n_q * d) * 1e9 * threads})
             print(rows[-1], flush=True)
-    if len(sys.argv) > 1:
-        Path(sys.argv[1]).write_text(json.dumps({"rows": rows}, indent=2) + "\n")
+    if args.out:
+        args.out.write_text(json.dumps({"rows": rows}, indent=2) + "\n")
 
 
 if __name__ == "__main__":

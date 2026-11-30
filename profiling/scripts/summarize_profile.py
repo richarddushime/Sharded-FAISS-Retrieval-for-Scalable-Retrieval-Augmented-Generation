@@ -18,13 +18,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PSTATS_DIR = REPO_ROOT / "profiling" / "results" / "pstats"
 
 # Ordered rules: first match wins. Keyed on (filename fragment, name fragment);
-# an empty fragment matches anything.
+# an empty fragment matches anything. File fragments are matched against the whole
+# path, so they name a directory or a package-qualified file: a bare "faiss" would
+# also match this project's own src/sharded_faiss/ (the merge code would count as
+# FAISS search), and a bare "encoder.py" would match the standard library's json.
 STAGE_RULES = [
     ("Stage 4 (BM25 rerank)", [("bm25.py", ""), ("", "_tokenize")]),
     ("Stage 1 (encode)", [("torch", ""), ("tokenizers", ""), ("transformers", ""),
-                          ("SentenceTransformer", ""), ("encoder.py", ""),
+                          ("SentenceTransformer", ""), ("embed/encoder.py", ""),
                           ("", "encode"), ("", "TensorBase"), ("", "torch")]),
-    ("Stage 2 (FAISS search)", [("faiss", ""), ("search.py", ""),
+    ("Stage 2 (FAISS search)", [("/faiss/", ""), ("index/search.py", ""),
                                 ("", "search_topk"), ("", "swigfaiss")]),
     ("Stage 3 (top-k merge)", [("topk.py", ""), ("heapq", ""), ("", "merge_topk")]),
     ("Evaluation only", [("", "recall_at_k")]),

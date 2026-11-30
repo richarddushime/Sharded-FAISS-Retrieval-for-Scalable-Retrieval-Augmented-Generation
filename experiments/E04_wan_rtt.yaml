@@ -29,5 +29,5 @@ outputs:
 
 expect: "fitted beta > 0 once all three RTT conditions are present"
 notes: >-
-  --rtt-ms only labels the run; it does not itself shape traffic. The label must
-  match what wan_emulation.sh actually applied, or the fit is meaningless.
+  --rtt-ms only labels the run; it does not shape traffic. The label must match
+  the delay wan_emulation.sh applied, or the fitted beta is wrong.
